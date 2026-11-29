@@ -11,6 +11,7 @@ on:
       - 'content.css'
       - 'popup.html'
       - 'popup.js'
+      - 'shared/**'
       - 'icons/**'
   workflow_dispatch:
 
@@ -23,6 +24,13 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Validate extension before release
+        run: |
+          node scripts/validate.cjs
+          node tests/schema.test.cjs
+          node tests/content-wait.test.cjs
+          node tests/popup-perf.test.cjs
 
       - name: Get version from manifest
         id: version
@@ -56,7 +64,8 @@ jobs:
             content.css \
             popup.html \
             popup.js \
-            icons/ \
+            shared/ \
+           icons/ \
             README.md \
             -x "*.md" "*.rar" "*.zip" "*.git*" "docs/*" ".github/*"
           echo "Packaged: dist/field-fill-v${VERSION}.zip"
@@ -66,7 +75,7 @@ jobs:
         if: steps.check_release.outputs.status != '200'
         id: changelog
         run: |
-          VERSION=${{ steps.version.outputs.version }}
+          export VERSION=${{ steps.version.outputs.version }}
           node -e "
           const fs = require('fs');
           const version = process.env.VERSION;

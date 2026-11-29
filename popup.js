@@ -1,8 +1,8 @@
 /**
- * popup.js — 字段填充 · Universal Field Filler v1.4.8
+ * popup.js — 字段填充 · Universal Field Filler v1.4.9
  * 洛 - 愿执一生笔，画汝眉上柳...
  *
- * ★ v1.4.8 修复：
+ * ★ v1.4.9 修复：
  *   1. 预设填充显示所有 Profile 的预设（不再只显示 activeProfile）
  *   2. 详情「复制」→「文本预览」按钮，展示 "字段名：值" 格式文本
  *   3. 拾取器：popup 保持打开，通过 storage 轮询实时更新选择器输入框
@@ -10,6 +10,16 @@
  *   5. 右键菜单修复说明在 IO 页面
  */
 'use strict';
+
+// Shared schema loader (keeps popup HTML changes unnecessary).
+const schemaReady = new Promise(resolve => {
+  if (window.UFFSchema) return resolve(window.UFFSchema);
+  const script = document.createElement('script');
+  script.src = chrome.runtime.getURL('shared/schema.js');
+  script.onload = () => resolve(window.UFFSchema || null);
+  script.onerror = () => { console.warn('[UFF] schema module unavailable'); resolve(null); };
+  (document.head || document.documentElement).appendChild(script);
+});
 
 // ════════════════════════════════════════════
 //  State
@@ -35,10 +45,10 @@ let pickerTarget    = null;      // { inputEl, onPick? } 通用拾取目标
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 
 function esc(s) {
-  if (!s) return '';
-  const d = document.createElement('div');
-  d.textContent = String(s);
-  return d.innerHTML;
+  if (s === null || s === undefined) return '';
+  return String(s).replace(/[&<>"']/g, char => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+  })[char]);
 }
 function escRe(s) { return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); }
 
@@ -88,6 +98,30 @@ async function ensureContentScript(tabId) {
   }
 }
 
+// 解析真正要操作的目标标签页。
+// 工具栏弹窗里 currentWindow 就是普通窗口，行为不变；
+// 但 background 用 chrome.windows.create 打开的独立窗口里 currentWindow 是扩展自己，
+// 直接取 currentWindow 会把填充/拾取/扫描发到 popup.html 自身而失败。
+// 因此非普通窗口时回退到最近聚焦的普通窗口的当前标签页。
+async function getTargetTab() {
+  try {
+    const win = await chrome.windows.getCurrent();
+    if (win?.type === 'normal' && win.id != null) {
+      const [tab] = await chrome.tabs.query({ active: true, windowId: win.id });
+      if (tab?.id) return tab;
+    }
+  } catch (_) {}
+  try {
+    const win = await chrome.windows.getLastFocused({ windowTypes: ['normal'] });
+    if (win?.id != null) {
+      const [tab] = await chrome.tabs.query({ active: true, windowId: win.id });
+      if (tab?.id) return tab;
+    }
+  } catch (_) {}
+  const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true }).catch(() => []);
+  return tab || null;
+}
+
 // 将旧 sharedFields 数组迁移为新的 sharedValues 对象（每个 profile 一次）
 function migrateSharedFields() {
   let changed = false;
@@ -129,33 +163,33 @@ const loadAll = () => new Promise(r => chrome.storage.local.get(['profiles', 'th
 // 检查存储容量并清理过期数据
 async function checkAndCleanStorage() {
   try {
-    const data = await chrome.storage.local.get(null);
-    const jsonStr = JSON.stringify(data);
-    const bytes = new Blob([jsonStr]).size;
-    const maxBytes = 5 * 1024 * 1024; // Chrome storage.local 限制约 5MB
+    // getBytesInUse 只返回容量，避免常规保存时序列化全部 storage。
+    const bytes = await new Promise((resolve, reject) => {
+      if (typeof chrome.storage.local.getBytesInUse !== 'function') {
+        chrome.storage.local.get(null, data => {
+          if (chrome.runtime.lastError) reject(chrome.runtime.lastError);
+          else resolve(new Blob([JSON.stringify(data)]).size);
+        });
+        return;
+      }
+      chrome.storage.local.getBytesInUse(null, value => {
+        if (chrome.runtime.lastError) reject(chrome.runtime.lastError);
+        else resolve(Number(value) || 0);
+      });
+    });
+    const maxBytes = chrome.storage.local.QUOTA_BYTES || 10 * 1024 * 1024;
     const usagePercent = (bytes / maxBytes * 100).toFixed(1);
 
-    // 如果超过 80%，清理过期数据
+    // 只有超过 80% 才读取具体数据并执行清理。
     if (bytes > maxBytes * 0.8) {
       console.warn(`[UFF] 存储空间使用 ${usagePercent}%，开始清理...`);
-
-      // 清理过期的 pickerHover 数据（超过 5 分钟）
+      const data = await chrome.storage.local.get(null);
       const now = Date.now();
       if (data.__pickerHover && (now - data.__pickerHover.ts > 5 * 60 * 1000)) {
         await chrome.storage.local.remove('__pickerHover');
       }
-
-      // 清理其他临时数据
-      const keysToRemove = [];
-      for (const key of Object.keys(data)) {
-        if (key.startsWith('__temp_')) {
-          keysToRemove.push(key);
-        }
-      }
-      if (keysToRemove.length > 0) {
-        await chrome.storage.local.remove(keysToRemove);
-      }
-
+      const keysToRemove = Object.keys(data).filter(key => key.startsWith('__temp_'));
+      if (keysToRemove.length > 0) await chrome.storage.local.remove(keysToRemove);
       showToast(`⚠️ 存储空间清理完成`, 'warning');
     }
 
@@ -241,7 +275,12 @@ function closeDialog(val) {
 // ════════════════════════════════════════════
 function switchPanel(id) {
   currentPanel = id;
-  document.querySelectorAll('.tab').forEach(t => t.classList.toggle('active', t.dataset.panel === id));
+  document.querySelectorAll('.tab').forEach(t => {
+    const selected = t.dataset.panel === id;
+    t.classList.toggle('active', selected);
+    t.setAttribute('aria-selected', String(selected));
+    t.tabIndex = selected ? 0 : -1;
+  });
   document.querySelectorAll('.panel').forEach(p => p.classList.toggle('active', p.id === `panel-${id}`));
   if (id === 'presets') renderPresets();
   if (id === 'fields')  { renderProfileChips(); renderFields(); renderCandidates(); }
@@ -252,10 +291,11 @@ function switchPanel(id) {
 //  Fill — primary path (popup sends data directly)
 // ════════════════════════════════════════════
 async function fillWithData(profile, data) {
-  if (!data || !Object.values(data).some(v => v && String(v).trim())) {
+  // 0 / false 是合法值（复选框、数值），不能用真值判断当作「空」
+  if (!data || !Object.values(data).some(v => v !== undefined && v !== null && String(v).trim() !== '')) {
     showToast('⚠️ 预设数据为空，请先在详情中填写字段值', 'warning'); return;
   }
-  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  const tab = await getTargetTab();
   if (!tab?.id) { showToast('无法获取当前页面', 'error'); return; }
   const fieldMap = {};
   (profile.fields || []).forEach(f => { fieldMap[f.id] = { selector: f.selector, type: f.type }; });
@@ -265,8 +305,16 @@ async function fillWithData(profile, data) {
     config[fid] = resolveSharedValue(val, profile?.sharedValues);
   }
   try {
-    await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ['content.js'] }).catch(() => {});
-    const resp = await chrome.tabs.sendMessage(tab.id, { action: 'fillDirect', config, fieldMap });
+    const message = { action: 'fillDirect', config, fieldMap };
+    let resp;
+    try {
+      resp = await chrome.tabs.sendMessage(tab.id, message);
+    } catch (error) {
+      // 只重试确定尚未到达接收端的连接错误；端口关闭/业务报错不可重试。
+      if (!/Receiving end does not exist|Could not establish connection/i.test(error?.message || '')) throw error;
+      await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ['content.js'] });
+      resp = await chrome.tabs.sendMessage(tab.id, message);
+    }
     if (resp?.result?.success > 0)
       showToast(`✅ 填充成功 ${resp.result.success} 个字段`, 'success');
     else if (resp?.result?.success === 0)
@@ -279,9 +327,10 @@ async function fillWithData(profile, data) {
 }
 
 async function fillWithPreset(profile, presetId) {
-  const preset = profile.presets.find(p => p.id === presetId);
+  const preset = (profile.presets || []).find(p => p.id === presetId);
   if (!preset) { showToast('预设不存在', 'error'); return; }
-  await fillWithData(profile, preset.data);
+  // 与各处填充路径一致：先解析共享字段引用再下发，避免把 {{shared:...}} 原样填进页面
+  await fillWithData(profile, resolvePresetData(preset, profile));
 }
 
 // ════════════════════════════════════════════
@@ -333,6 +382,22 @@ function setGlobalDefault(profileId, presetId) {
   const profile = profiles.find(p => p.id === profileId);
   const preset  = profile?.presets.find(p => p.id === presetId);
   if (preset) preset.isDefault = true;
+}
+
+// 取消某个预设的全局默认。清除全部标记后补一个默认，保证「全局恰好一个默认」
+// 的约束（与 shared/schema.js 一致）；否则重开 popup 时 schema 会自动把第一个
+// 预设补成默认，造成用户看到的取消结果被“复活”。
+function clearGlobalDefault(profileId, presetId) {
+  profiles.forEach(profile => {
+    (profile.presets || []).forEach(p => { p.isDefault = false; });
+  });
+  const candidates = [];
+  const owner = profiles.find(p => p.id === profileId);
+  if (owner) (owner.presets || []).forEach(p => { if (p.id !== presetId) candidates.push(p); });
+  const active = getActiveProfile() || profiles[0];
+  if (active && active.id !== profileId) (active.presets || []).forEach(p => candidates.push(p));
+  profiles.forEach(p => { if (p !== owner && p !== active) (p.presets || []).forEach(x => candidates.push(x)); });
+  if (candidates.length) candidates[0].isDefault = true;
 }
 
 function renderPresets() {
@@ -492,8 +557,14 @@ function renderPresets() {
 // ════════════════════════════════════════════
 // 重新渲染 preset detail；调用前请先把当前输入框的值收集到 preset.data
 function _rerenderDetail(panel, preset, profile) {
+  // 增删字段只重建视图，不应丢失名称、标签和已编辑的配置草稿。
+  const name = panel.querySelector(`#dn-${preset.id}`)?.value;
+  const tags = panel.querySelector(`#dt-${preset.id}`)?.value;
+  if (panel._collectAutoFill) preset.autoFill = panel._collectAutoFill();
   panel.innerHTML = window.buildDetailHTML(preset, profile);
   window.bindDetailEvents(panel, preset, profile);
+  if (name !== undefined) panel.querySelector(`#dn-${preset.id}`).value = name;
+  if (tags !== undefined) panel.querySelector(`#dt-${preset.id}`).value = tags;
 }
 
 // ════════════════════════════════════════════
@@ -688,7 +759,8 @@ async function addPreset() {
 
   const data = {};
   selectedIds.forEach(fid => data[fid] = '');
-  const np = { id:'preset-'+uid(), name:name.trim(), data, tags:[], isDefault:targetProfile.presets.length===0, createdAt:Date.now() };
+  // 全局只有一个默认预设；只有当前全局都没有默认时才把新预设设为默认
+  const np = { id:'preset-'+uid(), name:name.trim(), data, tags:[], isDefault:!getGlobalDefault(), createdAt:Date.now() };
   targetProfile.presets.push(np);
   await saveProfiles(); renderPresets();
   showToast(`✅ 预设「${np.name}」已创建（含 ${selectedIds.length} 个字段）`, 'success');
@@ -754,7 +826,8 @@ async function activateProfile(id) {
   profiles.forEach(p => { p.isActive = p.id === id; });
   activeProfileId = id;
   await saveProfiles();
-  renderProfileChips(); renderPresets();
+  // 字段面板跟随新激活的 Profile，否则徽标/列表仍显示上一个 Profile 的字段
+  renderProfileChips(); renderFields(); renderPresets();
   showToast('✅ 已设为激活 Profile（快捷键和右键菜单将使用此 Profile）', 'success');
 }
 
@@ -971,17 +1044,21 @@ async function renderCandidates() {
       const arr = data.__pagePickedCandidates || [];
       if (!arr.length) return;
       let added = 0;
+      // 批次内同样去重（按选择器与字段名），避免同批多个候选生成重复字段
+      const batchSelectors = new Set((profile.fields || []).map(f => f.selector));
+      const batchNames = new Set((profile.fields || []).map(f => f.name));
       arr.forEach(c => {
         const selector = (c.selector || '').trim();
-        const name = (c.name || c.label || `字段 ${(profile.fields || []).length + 1}`).trim();
-        if (!selector) return;
-        if ((profile.fields || []).some(f => f.selector === selector)) return;
-        profile.fields.push({
-          id: uid(),
-          name: name || `字段 ${(profile.fields || []).length + 1}`,
-          selector: selector,
-          type: c.type || 'text'
-        });
+        if (!selector || batchSelectors.has(selector)) return;
+        let name = (c.name || c.label || '').trim();
+        // 字段名重复会让后续「文本预览/解析」按名字映射时命中错误字段，加序号区分
+        if (!name || batchNames.has(name)) {
+          let n = (profile.fields || []).length + added + 1;
+          while (batchNames.has(`字段 ${n}`)) n++;
+          name = `字段 ${n}`;
+        }
+        batchSelectors.add(selector); batchNames.add(name);
+        profile.fields.push({ id: uid(), name, selector, type: c.type || 'text' });
         added++;
       });
       await saveProfiles();
@@ -1115,7 +1192,7 @@ async function startPicker(target = null) {
     stopPicker();
   }
 
-  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  const tab = await getTargetTab();
   if (!tab?.id) { showToast('无法获取页面', 'error'); return; }
   pickerTabId = tab.id;
   pickerTarget = target;
@@ -1186,7 +1263,7 @@ function stopPicker() {
 
 // 启动页面批量拾取：高亮所有可填充字段，点击 + 添加
 async function startPagePicker() {
-  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  const tab = await getTargetTab();
   if (!tab?.id) { showToast('无法获取当前页面', 'error'); return; }
   try {
     await ensureContentScript(tab.id);
@@ -1238,7 +1315,7 @@ function _extractScript() {
 }
 
 async function scanPage() {
-  const [tab] = await chrome.tabs.query({ active:true, currentWindow:true });
+  const tab = await getTargetTab();
   if (!tab?.id) { showToast('无法获取页面', 'error'); return; }
   const btn = document.getElementById('scan-btn');
   btn.textContent = '⏳ 扫描中…'; btn.disabled = true;
@@ -1357,7 +1434,7 @@ async function saveParseAsPreset() {
   const profile = profiles.find(p=>p.id===currentParsed.profile.id); if (!profile) return;
   const existing = profile.presets.find(p=>p.name===name.trim());
   if (existing && !confirm(`预设「${name.trim()}」已存在，是否覆盖？`)) return;
-  const np = { id:existing?.id||'preset-'+uid(), name:name.trim(), data:{...currentParsed.data}, tags:[], isDefault:existing?.isDefault||profile.presets.length===0, createdAt:Date.now() };
+  const np = { id:existing?.id||'preset-'+uid(), name:name.trim(), data:{...currentParsed.data}, tags:[], isDefault:existing ? existing.isDefault === true : !getGlobalDefault(), createdAt:Date.now() };
   profile.presets = existing ? profile.presets.map(p=>p.id===np.id?np:p) : [...profile.presets,np];
   await saveProfiles();
   currentParsed=null;
@@ -1374,10 +1451,10 @@ function downloadJSON(data, filename) {
   const a = Object.assign(document.createElement('a'), {href:url, download:filename});
   document.body.appendChild(a); a.click(); document.body.removeChild(a); URL.revokeObjectURL(url);
 }
-const exportAll = () => { downloadJSON({_type:'uff-backup',version:'1.4.8',profiles,exportedAt:Date.now()}, 'uff-backup.json'); showToast('📤 备份已导出','success'); };
+const exportAll = () => { downloadJSON({_type:'uff-backup',version:'1.4.9',profiles,exportedAt:Date.now()}, 'uff-backup.json'); showToast('📤 备份已导出','success'); };
 const exportProfile = () => {
   const p=getActiveProfile(); if(!p){showToast('请先选择 Profile','error');return;}
-  downloadJSON({_type:'uff-profile',version:'1.4.8',profile:p},`profile-${p.name}.json`); showToast('📋 已导出','success');
+  downloadJSON({_type:'uff-profile',version:'1.4.9',profile:p},`profile-${p.name}.json`); showToast('📋 已导出','success');
 };
 async function importFile() {
   return new Promise(resolve=>{
@@ -1389,30 +1466,67 @@ async function importFile() {
     inp.click();
   });
 }
+async function createImportBackup() {
+  const snapshot = JSON.parse(JSON.stringify(profiles || []));
+  const backup = { _type: 'uff-pre-import-backup', version: '1.4.9', profiles: snapshot, createdAt: Date.now() };
+  // Keep a recoverable backup in extension storage; users can still export it manually later.
+  await new Promise((resolve, reject) => chrome.storage.local.set({ __uffPreImportBackup: backup }, () => {
+    if (chrome.runtime.lastError) reject(chrome.runtime.lastError); else resolve();
+  }));
+  return snapshot;
+}
+
+function reportRepairIssues(issues) {
+  if (!issues || !issues.length) return;
+  const preview = issues.slice(0, 3).join('；');
+  showToast(`已自动修复 ${issues.length} 项配置${preview ? '：' + preview : ''}`, 'warning', 4200);
+}
+
 async function importAll() {
   const j=await importFile(); if(!j) return;
   if(j._type!=='uff-backup'){showToast('⚠️ 需要 uff-backup 格式','error');return;}
   if(!confirm('导入将覆盖所有现有 Profiles，是否继续？')) return;
-  profiles=j.profiles||[];
-  activeProfileId=profiles.find(p=>p.isActive)?.id||profiles[0]?.id;
-  await saveProfiles(); renderProfileChips(); renderPresets(); renderFields();
-  showToast(`✅ 导入成功，共 ${profiles.length} 个 Profile`,'success');
+  const previousProfiles = JSON.parse(JSON.stringify(profiles || []));
+  try {
+    await createImportBackup();
+    const schema = await schemaReady;
+    if (!schema || !schema.repairProfiles) throw new Error('配置校验模块加载失败，请重新加载扩展');
+    if (!Array.isArray(j.profiles)) throw new Error('备份中的 profiles 必须是数组');
+    const repaired = schema.repairProfiles(j.profiles);
+    if (!Array.isArray(repaired.profiles)) throw new Error('配置校验未返回有效 Profiles');
+    profiles = repaired.profiles;
+    activeProfileId=profiles.find(p=>p.isActive)?.id||profiles[0]?.id;
+    await saveProfiles();
+    reportRepairIssues(repaired.issues);
+    renderProfileChips(); renderPresets(); renderFields();
+    showToast(`✅ 导入成功，共 ${profiles.length} 个 Profile`,'success');
+  } catch (e) {
+    profiles = previousProfiles;
+    activeProfileId=profiles.find(p=>p.isActive)?.id||profiles[0]?.id;
+    renderProfileChips(); renderPresets(); renderFields();
+    showToast(`❌ 导入失败，原配置未覆盖：${e.message || '未知错误'}`, 'error', 4500);
+  }
 }
 async function importProfile() {
   const j=await importFile(); if(!j) return;
   if(j._type!=='uff-profile'||!j.profile){showToast('⚠️ 需要 uff-profile 格式','error');return;}
-  // Validate structure
-  const pf=j.profile;
-  if(!pf.name||typeof pf.name!=='string'){showToast('⚠️ 缺少有效的 Profile 名称','error');return;}
-  if(!Array.isArray(pf.fields)) pf.fields=[];
-  if(!Array.isArray(pf.presets)) pf.presets=[];
-  if(!Array.isArray(pf.tags)) pf.tags=[];
-  pf.presets=pf.presets.filter(p=>p&&p.id&&p.name).map(p=>({...p,data:p.data||{},tags:p.tags||[],autoFill:p.autoFill||null}));
-  pf.fields=pf.fields.filter(f=>f&&f.id&&f.selector).map(f=>({...f,type:f.type||'text',fullWidth:f.fullWidth||0}));
-  const np={...pf,id:'profile-'+uid(),isActive:false};
-  profiles.push(np); activeProfileId=np.id;
-  await saveProfiles(); renderProfileChips(); renderPresets();
-  showToast(`✅ Profile「${np.name}」导入成功`,'success');
+  const previousProfiles = JSON.parse(JSON.stringify(profiles || []));
+  try {
+    await createImportBackup();
+    const schema = await schemaReady;
+    if (!schema || !schema.repairProfile) throw new Error('配置校验模块加载失败，请重新加载扩展');
+    const repaired = schema.repairProfile(j.profile);
+    if (!repaired) throw new Error('Profile 数据无效');
+    const np={...repaired,id:'profile-'+uid(),isActive:false};
+    profiles.push(np); activeProfileId=np.id;
+    await saveProfiles(); renderProfileChips(); renderPresets();
+    showToast(`✅ Profile「${np.name}」导入成功`,'success');
+  } catch (e) {
+    profiles = previousProfiles;
+    activeProfileId=profiles.find(p=>p.isActive)?.id||profiles[0]?.id;
+    renderProfileChips(); renderPresets();
+    showToast(`❌ 导入失败，原配置未覆盖：${e.message || '未知错误'}`, 'error', 4500);
+  }
 }
 
 // ════════════════════════════════════════════
@@ -1420,12 +1534,16 @@ async function importProfile() {
 // ════════════════════════════════════════════
 document.addEventListener('DOMContentLoaded', async () => {
   const stored = await loadAll();
-  profiles = stored.profiles || [];
+  const schema = await schemaReady;
+  const repairedStored = schema && schema.repairProfiles ? schema.repairProfiles(stored.profiles, { trackChanges: false }) : { profiles: Array.isArray(stored.profiles) ? stored.profiles : [] };
+  profiles = repairedStored.profiles;
+  // 启动修复仅用于内存兼容；不自动覆盖原始存储，导入和显式保存另行处理。
+  if (repairedStored.changed) console.warn('[UFF] 配置需要修复：', repairedStored.issues);
   if (!profiles.length) {
     profiles = [{ id:'profile-default', name:'Default', isActive:true, tags:[], fields:[], presets:[] }];
-    await saveProfiles();
+    if (stored.profiles === undefined) await saveProfiles();
   }
-  if (migrateSharedFields()) await saveProfiles();
+  migrateSharedFields();
   activeProfileId = profiles.find(p=>p.isActive)?.id || profiles[0].id;
 
   // Theme
@@ -1447,7 +1565,22 @@ document.addEventListener('DOMContentLoaded', async () => {
   document.getElementById('issues-link').addEventListener('click', e=>{ e.preventDefault(); chrome.tabs.create({url:'https://github.com/Luogoddes/field-fill/issues'}); });
 
   // Tabs
-  document.querySelectorAll('.tab').forEach(t => t.addEventListener('click', () => switchPanel(t.dataset.panel)));
+  const navTabs = Array.from(document.querySelectorAll('.tab'));
+  navTabs.forEach((tab, index) => {
+    tab.tabIndex = tab.classList.contains('active') ? 0 : -1;
+    tab.addEventListener('click', () => switchPanel(tab.dataset.panel));
+    tab.addEventListener('keydown', event => {
+      let next = index;
+      if (event.key === 'ArrowRight') next = (index + 1) % navTabs.length;
+      else if (event.key === 'ArrowLeft') next = (index - 1 + navTabs.length) % navTabs.length;
+      else if (event.key === 'Home') next = 0;
+      else if (event.key === 'End') next = navTabs.length - 1;
+      else if (event.key !== 'Enter' && event.key !== ' ') return;
+      event.preventDefault();
+      switchPanel(navTabs[next].dataset.panel);
+      navTabs[next].focus();
+    });
+  });
 
   // Dialog
   document.getElementById('dlg-cancel').addEventListener('click', () => closeDialog(null));
@@ -1474,7 +1607,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     const preset = profile?.presets.find(p => p.id === ctxPresetId);
     if (!preset) { hidePresetContextMenu(); return; }
     if (preset.isDefault) {
-      preset.isDefault = false;
+      clearGlobalDefault(ctxPresetProfileId, ctxPresetId);
       await saveProfiles(); renderPresets();
       showToast('已取消默认填充', 'info');
     } else {
@@ -1499,7 +1632,14 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   // Presets
   document.getElementById('add-preset-btn').addEventListener('click', addPreset);
-  document.getElementById('preset-search').addEventListener('input', renderPresets);
+  let presetSearchFrame = null;
+  document.getElementById('preset-search').addEventListener('input', () => {
+    if (presetSearchFrame !== null) return;
+    presetSearchFrame = requestAnimationFrame(() => {
+      presetSearchFrame = null;
+      renderPresets();
+    });
+  });
 
   // Fields
   document.getElementById('new-profile-btn').addEventListener('click', createProfile);
@@ -1507,7 +1647,6 @@ document.addEventListener('DOMContentLoaded', async () => {
   document.getElementById('page-pick-btn').addEventListener('click', startPagePicker);
   document.getElementById('pick-btn').addEventListener('click', () => startPicker());
   document.getElementById('stop-pick-link').addEventListener('click', e=>{ e.preventDefault(); stopPicker(); });
-  document.getElementById('er-selall').addEventListener('click', ()=>{});  // bound in renderExtractResult
   document.getElementById('er-add').addEventListener('click', addExtractedFields);
   document.getElementById('add-field-btn').addEventListener('click', addFieldManually);
   document.getElementById('batch-toggle-btn').addEventListener('click', toggleBatchMode);
@@ -1533,7 +1672,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       lt.checked = launcherEnabled;
       lt.addEventListener('change', async () => {
         await chrome.storage.local.set({ launcherEnabled: lt.checked });
-        const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+        const tab = await getTargetTab();
         if (tab?.id) {
           chrome.tabs.sendMessage(tab.id, { action: lt.checked ? 'launcherShow' : 'launcherHide' }).catch(() => {});
         }
@@ -1580,39 +1719,83 @@ document.addEventListener('DOMContentLoaded', async () => {
   if (verEl) verEl.textContent = manifest.version;
   if (verEl1) verEl1.textContent = manifest.version;
 
-  // Check for updates — compares against a hosted version.json
-  // Format: { "version": "4.4.0", "notes": "...", "url": "..." }
-  document.getElementById('check-update-btn').addEventListener('click', async () => {
+  // Check the hosted Manifest; github_url remains compatible with older releases.
+  const checkUpdateBtn = document.getElementById('check-update-btn');
+  checkUpdateBtn.addEventListener('click', async () => {
     const resultEl = document.getElementById('update-result');
     resultEl.style.display = 'block';
+    resultEl.style.color = 'var(--t2)';
     resultEl.textContent = '正在检查…';
+    checkUpdateBtn.disabled = true;
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 10000);
     try {
-      const resp = await fetch('https://raw.githubusercontent.com/Luogoddes/field-fill/main/manifest.json', { cache: 'no-store' });
-      if (!resp.ok) throw new Error('无法访问更新服务器');
+      const parseVersion = (version, source) => {
+        if (typeof version !== 'string' || !/^\d+(?:\.\d+){0,3}$/.test(version)) {
+          throw new Error(source + '版本号无效（应为 1–4 段数字）');
+        }
+        const parts = version.split('.').map(Number);
+        if (parts.some(part => !Number.isInteger(part) || part < 0 || part > 65535)) {
+          throw new Error(source + '版本号无效（每段应为 0–65535）');
+        }
+        return Array.from({ length: 4 }, (_, index) => parts[index] || 0);
+      };
+      const resp = await fetch('https://raw.githubusercontent.com/Luogoddes/field-fill/main/manifest.json', {
+        cache: 'no-store', signal: controller.signal
+      });
+      if (!resp.ok) throw new Error('无法访问更新服务器（HTTP ' + resp.status + '）');
       const remote = await resp.json();
-      const cur = manifest.version.split('.').map(Number);
-      const rem = remote.version.split('.').map(Number);
-      const newer = rem[0] > cur[0] || (rem[0]===cur[0] && rem[1] > cur[1]) || (rem[0]===cur[0] && rem[1]===cur[1] && rem[2] > cur[2]);
-      if (newer) {
-        resultEl.innerHTML = `🎉 发现新版本 <strong>${remote.version}</strong>！${remote.version_name ? remote.version_name + ' ' : ''}<a href="${remote.github_url || 'https://github.com/Luogoddes/field-fill/archive/refs/heads/main.zip'}" target="_blank" style="color:var(--p);">点击下载</a>`;
+      const cur = parseVersion(manifest.version, '本地');
+      const rem = parseVersion(remote?.version, '远端');
+      let comparison = 0;
+      for (let index = 0; index < 4; index++) {
+        if (rem[index] !== cur[index]) {
+          comparison = rem[index] > cur[index] ? 1 : -1;
+          break;
+        }
+      }
+      if (comparison > 0) {
+        const fallbackUrl = 'https://github.com/Luogoddes/field-fill/archive/refs/heads/main.zip';
+        const downloadUrl = new URL(remote.github_url || fallbackUrl);
+        if (downloadUrl.protocol !== 'https:' || downloadUrl.hostname !== 'github.com' ||
+            downloadUrl.username || downloadUrl.password || downloadUrl.port) {
+          throw new Error('更新下载地址无效（仅允许 HTTPS github.com 链接）');
+        }
+        resultEl.textContent = '🎉 发现新版本 ';
+        const versionEl = document.createElement('strong');
+        versionEl.textContent = remote.version;
+        resultEl.appendChild(versionEl);
+        const name = typeof remote.version_name === 'string' ? remote.version_name : '';
+        resultEl.appendChild(document.createTextNode('！' + (name ? name + ' ' : '')));
+        const link = document.createElement('a');
+        link.href = downloadUrl.href;
+        link.target = '_blank';
+        link.rel = 'noopener noreferrer';
+        link.style.color = 'var(--p)';
+        link.textContent = '点击下载';
+        resultEl.appendChild(link);
         resultEl.style.color = 'var(--ok)';
       } else {
-        resultEl.textContent = `✅ 当前已是最新版本 (${manifest.version})`;
+        resultEl.textContent = comparison < 0
+          ? `ℹ️ 本地版本 (${manifest.version}) 高于远端版本 (${remote.version})`
+          : `✅ 当前已是最新版本 (${manifest.version})`;
         resultEl.style.color = 'var(--t2)';
       }
     } catch (e) {
-      resultEl.textContent = '⚠️ 检查失败：' + e.message + '（如已上传 Edge/Chrome 商店，商店会自动推送更新）';
+      const message = e.name === 'AbortError' ? '请求超时，请稍后重试' : e.message;
+      resultEl.textContent = '⚠️ 检查失败：' + message + '（如已上传 Edge/Chrome 商店，商店会自动推送更新）';
       resultEl.style.color = 'var(--warn)';
+    } finally {
+      clearTimeout(timeoutId);
+      checkUpdateBtn.disabled = false;
     }
   });
 
   // Stop picker if popup is closing
   window.addEventListener('beforeunload', () => { if (pickerActive) stopPicker(); });
 
-  // Initial render
+  // 首屏只渲染可见的预设；字段面板由 switchPanel 或拾取恢复按需渲染。
   renderPresets();
-  renderProfileChips();
-  renderFields();
 
   // Flows
   await loadFlows();
@@ -1690,9 +1873,8 @@ document.addEventListener('DOMContentLoaded', async () => {
   const pagePickedCandidates = pagePickedStored.__pagePickedCandidates;
   if (Array.isArray(pagePickedCandidates) && pagePickedCandidates.length) {
     switchPanel('fields');
-    renderCandidates();
     try {
-      const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+      const tab = await getTargetTab();
       if (tab?.id) await chrome.tabs.sendMessage(tab.id, { action: 'stopPagePicker' }).catch(() => {});
     } catch (_) {}
   }
@@ -2002,7 +2184,7 @@ window.buildDetailHTML = function(preset, profile) {
     return `${f.name}：${val}`;
   }).join('\n');
 
-  const afHTML    = buildAutoFillHTML(preset);
+  // 自动填充配置在首次打开对应页签时构建，不影响已有配置的保存。
   const afEnabled = preset.autoFill?.enabled;
   const afCount   = (preset.autoFill?.rules||[]).filter(r=>r.active!==false&&r.url).length;
   const afBadge   = (afEnabled && afCount>0) ? `<span class="af-btn-indicator">${afCount}</span>` : '';
@@ -2047,9 +2229,7 @@ window.buildDetailHTML = function(preset, profile) {
       <div style="font-size:10.5px;color:var(--t2);margin-top:4px;">格式：每行 <code>字段名：值</code>，多行值直接换行即可</div>
     </div>
 
-    <div class="dtab-panel" data-dtabp="af">
-      ${afHTML}
-    </div>
+    <div class="dtab-panel" data-dtabp="af"></div>
 
     <div class="detail-acts">
       <button class="btn btn-ok btn-sm dact" data-act="use">✨ 填充</button>
@@ -2062,11 +2242,21 @@ window.buildDetailHTML = function(preset, profile) {
 
 // ── bindDetailEvents (final override) ────────────
 window.bindDetailEvents = function(panel, preset, profile) {
+  // 每次详情重建都清除旧 DOM 的收集器，未打开配置时保持原配置不变。
+  panel._collectAutoFill = null;
+  function ensureAutoFillPanel() {
+    const afPanel = panel.querySelector('[data-dtabp="af"]');
+    if (!afPanel || afPanel.dataset.rendered === 'true') return;
+    afPanel.innerHTML = buildAutoFillHTML(preset);
+    bindAutoFillEvents(panel, preset);
+    afPanel.dataset.rendered = 'true';
+  }
 
   // Tab switching with proper multiline sync
   panel.querySelectorAll('.dtab').forEach(tab => {
     tab.addEventListener('click', () => {
       const target = tab.dataset.dtab;
+      if (target === 'af') ensureAutoFillPanel();
       const cur    = panel.querySelector('.dtab-panel.active');
 
       // Leaving text → sync back to edit
@@ -2194,8 +2384,7 @@ window.bindDetailEvents = function(panel, preset, profile) {
     });
   });
 
-  // Bind auto-fill tab
-  bindAutoFillEvents(panel, preset);
+  // 自动填充控件在首次访问配置页签时绑定一次。
 
   // ✨ Fill — only current panel values, stopPropagation to prevent double fire
   panel.querySelector('[data-act="use"]')?.addEventListener('click', e => {
@@ -2349,7 +2538,7 @@ function renderFlows() {
       const flow = flows.find(f => f.id === btn.dataset.fid);
       if (!flow) return;
       try {
-        const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+        const tab = await getTargetTab();
         if (!tab?.id) { showToast('无法获取当前页面', 'error'); return; }
         await ensureContentScript(tab.id);
         await chrome.tabs.sendMessage(tab.id, { action: 'runFlow', flow: { id: flow.id, name: flow.name, steps: enrichFlowSteps(flow.steps) } });
@@ -2518,9 +2707,10 @@ function bindFlowDetail(panel, flow) {
   function rebindSteps() {
     panel.querySelectorAll('.step-type-sel').forEach(sel => {
       sel.addEventListener('change', () => {
-        const si = parseInt(sel.dataset.si);
+        const si = parseInt(sel.dataset.si, 10);
         // ★ 先收集当前 DOM 中所有步骤，避免重新渲染时丢失其他步骤已拾取的内容
         flow.steps = collectSteps();
+        // 保留旧步骤的其它字段（如 click 的 selector、wait），切换回原类型时数据仍在
         flow.steps[si] = { ...(flow.steps[si] || {}), type: sel.value };
         const list = document.getElementById(slId);
         if (list) {
@@ -2535,8 +2725,8 @@ function bindFlowDetail(panel, flow) {
     panel.querySelectorAll('.step-profile-sel').forEach(sel => {
       sel.addEventListener('change', () => {
         const item = sel.closest('.step-item');
-        const si = item ? parseInt(item.dataset.si) : -1;
-        if (si > -1) flow.steps[si].profileId = sel.value;
+        const si = item ? parseInt(item.dataset.si, 10) : -1;
+        if (si > -1 && flow.steps[si]) flow.steps[si].profileId = sel.value;
         const activeP = profiles.find(p => p.id === sel.value);
         const presetSel = sel.closest('.step-cfg').querySelector('.step-preset-sel');
         if (presetSel && activeP) {
@@ -2550,8 +2740,8 @@ function bindFlowDetail(panel, flow) {
     panel.querySelectorAll('.step-preset-sel').forEach(sel => {
       sel.addEventListener('change', () => {
         const item = sel.closest('.step-item');
-        const si = item ? parseInt(item.dataset.si) : -1;
-        if (si > -1) flow.steps[si].presetId = sel.value;
+        const si = item ? parseInt(item.dataset.si, 10) : -1;
+        if (si > -1 && flow.steps[si]) flow.steps[si].presetId = sel.value;
       });
     });
 
@@ -2579,7 +2769,7 @@ function bindFlowDetail(panel, flow) {
         const selector = input?.value.trim();
         if (!selector) { showToast('请先填写 CSS 选择器', 'warning'); return; }
         try {
-          const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+          const tab = await getTargetTab();
           if (!tab?.id) { showToast('无法获取当前页面', 'error'); return; }
           await ensureContentScript(tab.id);
           await chrome.tabs.sendMessage(tab.id, { action: 'testClick', selector });
@@ -2590,7 +2780,8 @@ function bindFlowDetail(panel, flow) {
     // delete step
     panel.querySelectorAll('.step-del').forEach(btn => {
       btn.addEventListener('click', () => {
-        const si = parseInt(btn.dataset.si);
+        const si = parseInt(btn.dataset.si, 10);
+        if (!(si >= 0)) return;
         // ★ 先收集当前 DOM 中所有步骤，避免删除重新渲染时丢失已拾取的内容
         flow.steps = collectSteps();
         flow.steps.splice(si, 1);
@@ -2739,7 +2930,7 @@ function bindFlowDetail(panel, flow) {
   // run
   panel.querySelector('.flow-run-btn')?.addEventListener('click', async () => {
     flow.steps = collectSteps();
-    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+    const tab = await getTargetTab();
     if (!tab?.id) { showToast('无法获取当前页面', 'error'); return; }
     try {
       await ensureContentScript(tab.id);

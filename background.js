@@ -1,9 +1,9 @@
 /**
  * background.js — Service Worker
- * 字段填充 · Universal Field Filler v1.4.8
+ * 字段填充 · Universal Field Filler v1.4.9
  * 洛 - 愿执一生笔，画汝眉上柳...
  *
- * ★ v1.4.8 修复：
+ * ★ v1.4.9 修复：
  *   - 右键菜单 title 不能含 emoji，改为纯文字（emoji 导致创建失败）
  *   - 右键菜单在 onInstalled + onStartup 双重注册确保生效
  *   - 新增 pickerHover 消息：content.js 实时发回悬停元素信息，存入 storage 供 popup 轮询
@@ -57,9 +57,59 @@ function resolveSharedValues(config, sharedValues) {
 // ══════════════════════════════════════════════
 //  Fill Helper (hotkey & context menu)
 // ══════════════════════════════════════════════
+async function sendToContent(tabId, message) {
+  try {
+    return await chrome.tabs.sendMessage(tabId, message);
+  } catch (error) {
+    const reason = (error && error.message) || '';
+    // 仅连接不存在时注入；业务错误不重复执行填充。
+    if (!/receiving end does not exist|could not establish connection/i.test(reason)) throw error;
+    await chrome.scripting.executeScript({ target: { tabId }, files: ['content.js'] });
+    return chrome.tabs.sendMessage(tabId, message);
+  }
+}
+
+// 取一个「普通窗口」的当前标签页。热键/右键在拥有扩展弹出窗口（type:popup）时
+// 若直接用 currentWindow，可能拿到扩展自己的 popup.html 标签页而注入失败。
+async function getActiveNormalTab() {
+  try {
+    const win = await chrome.windows.getLastFocused();
+    if (win && win.type === 'normal' && win.id != null) {
+      const [tab] = await chrome.tabs.query({ active: true, windowId: win.id });
+      if (tab && tab.id) return tab;
+    }
+  } catch (_) {}
+  // 最近聚焦的是扩展弹窗时，退回所有普通窗口中最近聚焦的当前标签
+  const wins = await chrome.windows.getAll({ populate: true }).catch(() => []);
+  for (const win of wins) {
+    if (win.type !== 'normal') continue;
+    const tab = (win.tabs || []).find(t => t.active);
+    if (tab && tab.id) return tab;
+  }
+  return null;
+}
+
+// chrome.storage.session 在旧版内核可能缺失，统一兜底
+const popupWindowStore = {
+  async get() {
+    try {
+      if (!chrome.storage.session) return null;
+      const data = await chrome.storage.session.get('__uffPopupWindowId');
+      return data.__uffPopupWindowId ?? null;
+    } catch (_) { return null; }
+  },
+  async set(id) {
+    try { if (chrome.storage.session) await chrome.storage.session.set({ __uffPopupWindowId: id }); } catch (_) {}
+  },
+  async clear() {
+    try { if (chrome.storage.session) await chrome.storage.session.remove('__uffPopupWindowId'); } catch (_) {}
+  }
+};
+
 async function doFillActiveProfile(tabId) {
   const { profiles } = await chrome.storage.local.get('profiles');
-  const active = (profiles || []).find(p => p.isActive) || profiles?.[0];
+  const profileList = Array.isArray(profiles) ? profiles : [];
+  const active = profileList.find(p => p && typeof p === 'object' && p.isActive) || profileList.find(p => p && typeof p === 'object');
   // 错误反馈：无激活 Profile 时通过 content.js 显示 Toast
   if (!active) {
     try {
@@ -68,7 +118,19 @@ async function doFillActiveProfile(tabId) {
     } catch (_) {}
     return false;
   }
-  const preset = active.presets.find(p => p.isDefault) || active.presets[0];
+  const presets = Array.isArray(active.presets) ? active.presets : [];
+  // 全局唯一默认预设：跨所有 Profile 查找 isDefault（与 popup 的 getGlobalDefault 一致）；
+  // 找不到时回退到激活 Profile 的第一个预设。
+  let srcProfile = null, preset = null;
+  for (const p of profileList) {
+    const list = p && typeof p === 'object' && Array.isArray(p.presets) ? p.presets : [];
+    const d = list.find(x => x && x.isDefault);
+    if (d) { srcProfile = p; preset = d; break; }
+  }
+  if (!preset) {
+    srcProfile = active;
+    preset = presets.find(p => p && p.isDefault) || presets[0];
+  }
   if (!preset) {
     try {
       await chrome.scripting.executeScript({ target: { tabId }, files: ['content.js'] }).catch(() => {});
@@ -77,11 +139,12 @@ async function doFillActiveProfile(tabId) {
     return false;
   }
   const fieldMap = {};
-  (active.fields || []).forEach(f => { fieldMap[f.id] = { selector: f.selector, type: f.type }; });
-  const config = resolveSharedValues(preset.data || {}, active.sharedValues);
-  try { await chrome.scripting.executeScript({ target: { tabId }, files: ['content.js'] }); } catch (_) {}
+  (Array.isArray(srcProfile.fields) ? srcProfile.fields : []).forEach(f => {
+    if (f && f.id && f.selector) fieldMap[f.id] = { selector: f.selector, type: f.type };
+  });
+  const config = resolveSharedValues(preset.data || {}, srcProfile.sharedValues);
   try {
-    await chrome.tabs.sendMessage(tabId, { action: 'fillDirect', config, fieldMap });
+    await sendToContent(tabId, { action: 'fillDirect', config, fieldMap });
     return true;
   } catch (e) { console.warn('[UFF] fill failed:', e.message); return false; }
 }
@@ -91,18 +154,21 @@ async function doFillActiveProfile(tabId) {
 // ══════════════════════════════════════════════
 async function setupContextMenu() {
   const { contextMenuEnabled = true } = await chrome.storage.local.get('contextMenuEnabled');
-  chrome.contextMenus.removeAll(() => {
-    if (contextMenuEnabled) {
-      chrome.contextMenus.create({
-        id: 'uff-fill',
-        title: '字段填充',
-        contexts: ['all']   // 'all' ensures it shows on right-click anywhere
-      }, () => {
-        if (chrome.runtime.lastError) {
-          console.error('[UFF] menu create error:', chrome.runtime.lastError.message);
-        }
-      });
-    }
+  // removeAll/create 使用 callback API；显式等待可避免并发启动时菜单重建竞态，
+  // 也让 Service Worker 在异步操作完成前保持活动。
+  await new Promise(resolve => chrome.contextMenus.removeAll(() => resolve()));
+  if (!contextMenuEnabled) return;
+  await new Promise(resolve => {
+    chrome.contextMenus.create({
+      id: 'uff-fill',
+      title: '字段填充',
+      contexts: ['all']
+    }, () => {
+      if (chrome.runtime.lastError) {
+        console.error('[UFF] menu create error:', chrome.runtime.lastError.message);
+      }
+      resolve();
+    });
   });
 }
 
@@ -113,6 +179,11 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
   }
 });
 
+// 配置窗口关掉后清理记录，下次重新创建
+chrome.windows.onRemoved.addListener(async (windowId) => {
+  if ((await popupWindowStore.get()) === windowId) await popupWindowStore.clear();
+});
+
 // ══════════════════════════════════════════════
 //  Install / Update / Startup
 // ══════════════════════════════════════════════
@@ -120,10 +191,10 @@ chrome.runtime.onInstalled.addListener(async ({ reason }) => {
   await setupContextMenu();
   if (reason === 'install') {
     await chrome.storage.local.set({ profiles: [], theme: 'auto', contextMenuEnabled: true });
-    console.log('[UFF] v1.4.8 installed');
+    console.log('[UFF] v1.4.9 installed');
   } else if (reason === 'update') {
     await migrateData();
-    console.log('[UFF] v1.4.8 updated');
+    console.log('[UFF] v1.4.9 updated');
   }
 });
 
@@ -135,31 +206,29 @@ chrome.runtime.onStartup.addListener(async () => {
 //  Data Migration
 // ══════════════════════════════════════════════
 async function migrateData() {
-  const data = await chrome.storage.local.get(['profiles', 'fieldConfig', 'presets', 'currentConfig']);
+  const data = await chrome.storage.local.get(['profiles', 'fieldConfig', 'presets', 'currentConfig', 'theme', 'contextMenuEnabled']);
   // 仅当 profiles 键完全不存在时才迁移；空数组视为已初始化的合法状态
   if (Array.isArray(data.profiles)) return;
   const profile = { id: 'profile-migrated', name: '默认', isActive: true, tags: [], fields: [], sharedValues: {}, presets: [] };
-  if (data.fieldConfig?.length) {
-    profile.fields = data.fieldConfig.map(f => ({
+  if (Array.isArray(data.fieldConfig) && data.fieldConfig.length) {
+    profile.fields = data.fieldConfig.filter(f => f && typeof f === 'object').map(f => ({
       id: f.id || 'f-' + Math.random().toString(36).slice(2),
-      name: f.name || f.id, selector: f.selector, type: f.type || 'text', fullWidth: 0
+      name: f.name || f.id || '字段', selector: f.selector || '', type: f.type || 'text', fullWidth: 0
     }));
   }
-  if (data.presets?.length) {
-    profile.presets = data.presets.map(p => ({
-      id: 'preset-' + Date.now() + Math.random().toString(36).slice(2),
-      name: p.name, data: p.data || p.config || {},
-      tags: [], isDefault: p.isDefault || false, createdAt: p.createdAt || Date.now()
+  if (Array.isArray(data.presets) && data.presets.length) {
+    profile.presets = data.presets.filter(p => p && typeof p === 'object').map(p => ({
+      id: p.id || ('preset-' + Date.now() + Math.random().toString(36).slice(2)),
+      name: p.name || '预设', data: p.data || p.config || {},
+      tags: Array.isArray(p.tags) ? p.tags : [], isDefault: p.isDefault === true, createdAt: p.createdAt || Date.now()
     }));
   }
-  if (data.currentConfig && Object.keys(data.currentConfig).length && !profile.presets.some(p => p.isDefault)) {
-    profile.presets.unshift({
-      id: 'preset-migrated', name: '迁移的配置',
-      data: data.currentConfig, tags: [], isDefault: true, createdAt: Date.now()
-    });
+  if (data.currentConfig && typeof data.currentConfig === 'object' && Object.keys(data.currentConfig).length && !profile.presets.some(p => p.isDefault)) {
+    profile.presets.unshift({ id: 'preset-migrated', name: '迁移的配置', data: data.currentConfig, tags: [], isDefault: true, createdAt: Date.now() });
   }
-  if (typeof profile.sharedValues !== 'object' || profile.sharedValues === null) profile.sharedValues = {};
-  await chrome.storage.local.set({ profiles: [profile], contextMenuEnabled: true });
+  const migrated = { profiles: [profile], contextMenuEnabled: typeof data.contextMenuEnabled === 'boolean' ? data.contextMenuEnabled : true };
+  if (typeof data.theme === 'string') migrated.theme = data.theme;
+  await chrome.storage.local.set(migrated);
 }
 
 // ══════════════════════════════════════════════
@@ -167,7 +236,7 @@ async function migrateData() {
 // ══════════════════════════════════════════════
 chrome.commands.onCommand.addListener(async (command) => {
   if (command !== 'quick-fill') return;
-  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  const tab = await getActiveNormalTab();
   if (tab?.id) await doFillActiveProfile(tab.id);
 });
 
@@ -214,8 +283,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
   // Check for updates (called from IO panel)
   if (msg.action === 'checkUpdate') {
-    // Chrome handles updates automatically via github_url in manifest.
-    // We expose the current version so popup can compare with a remote version file.
+    // 商店版本由 Chrome/Edge 商店自动更新；github_url 仅供 Popup 的手动更新检查使用。
     sendResponse({ version: chrome.runtime.getManifest().version });
     return true;
   }
@@ -254,8 +322,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         const fill = async () => {
           if (done) return; done = true;
           try {
-            await chrome.scripting.executeScript({ target: { tabId }, files: ['content.js'] });
-            await chrome.tabs.sendMessage(tabId, { action: 'fillDirect', config: msg.config, fieldMap: msg.fieldMap });
+            await sendToContent(tabId, { action: 'fillDirect', config: msg.config, fieldMap: msg.fieldMap });
           } catch (_) {}
           // 清理 pending 数据
           chrome.storage.local.remove(pendingKey);
@@ -301,13 +368,28 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   }
 
   // ★ 从 content.js 打开 popup 窗口（避免内容脚本 window.open 被浏览器拦截）
+  // 复用同一个配置窗口：多个 popup 会各自持有 profiles 副本，谁后保存谁覆盖，
+  // 造成一处的修改被另一处的旧数据冲掉；已存在时只聚焦。
   if (msg.action === 'openPopupWindow') {
-    chrome.windows.create({
-      url: chrome.runtime.getURL('popup.html'),
-      type: 'popup',
-      width: 420,
-      height: 640
-    });
+    (async () => {
+      try {
+        const popupWindowId = await popupWindowStore.get();
+        if (popupWindowId != null) {
+          const win = await chrome.windows.get(popupWindowId).catch(() => null);
+          if (win) { await chrome.windows.update(win.id, { focused: true }); return; }
+          await popupWindowStore.clear();
+        }
+        const created = await chrome.windows.create({
+          url: chrome.runtime.getURL('popup.html'),
+          type: 'popup',
+          width: 420,
+          height: 640
+        });
+        if (created && created.id != null) await popupWindowStore.set(created.id);
+      } catch (e) {
+        console.warn('[UFF] open popup window failed:', e.message);
+      }
+    })();
     sendResponse({ ok: true });
     return true;
   }

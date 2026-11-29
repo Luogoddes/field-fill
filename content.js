@@ -1,8 +1,8 @@
 /**
- * content.js — 字段填充 · Universal Field Filler v1.4.8
+ * content.js — 字段填充 · Universal Field Filler v1.4.9
  * 洛 - 愿执一生笔，画汝眉上柳...
  *
- * ★ v1.4.8 拾取器方案：
+ * ★ v1.4.9 拾取器方案：
  *   鼠标悬停到表单元素时，通过 chrome.runtime.sendMessage 实时发送元素信息到 background
  *   background 存入 storage，popup 保持打开并轮询 storage，实时更新选择器输入框
  *   不需要关闭 popup，不需要浮层面板
@@ -15,6 +15,7 @@
   // Shared auto-fill state
   window.__uffAutoFillState = {
     hasFilled: false,
+    generation: 0,
     timers: [],
     markDone() {
       this.hasFilled = true;
@@ -41,8 +42,9 @@
       } catch (_) {}
       return true;
     },
-    reset() { this.hasFilled = false; this.timers.forEach(clearTimeout); this.timers = []; },
-    addTimer(id) { this.timers.push(id); }
+    reset() { this.hasFilled = false; this.generation++; this.timers.forEach(clearTimeout); this.timers = []; },
+    addTimer(id) { this.timers.push(id); },
+    isCurrent(generation) { return generation === this.generation; }
   };
 
   // ── Toast style injection (idempotent) ────────────────
@@ -398,7 +400,15 @@
       const el = findElement(def.selector);
       if (!el) { fail++; failedFields.push({ fid, selector: def.selector, reason: '元素未找到' }); continue; }
       try {
-        if (def.type === 'text' || def.type === 'textarea') {
+        // 复选框/单选框必须设置 checked，而不是 value
+        if (el.tagName === 'INPUT' && (el.type === 'checkbox' || el.type === 'radio')) {
+          var checked = val === true || val === 1 || /^(true|1|yes|on|checked)$/i.test(String(val).trim());
+          var checkedSetter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'checked')?.set;
+          if (checkedSetter) checkedSetter.call(el, checked); else el.checked = checked;
+          el.dispatchEvent(new Event('input', { bubbles: true }));
+          el.dispatchEvent(new Event('change', { bubbles: true }));
+          success++;
+        } else if (def.type === 'text' || def.type === 'textarea') {
           const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
           const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
           setter ? setter.call(el, String(val)) : (el.value = String(val));
@@ -435,6 +445,7 @@
   let _lastHl = null;
   let _badge = null;
   let _sendThrottle = null; // throttle sendMessage calls
+  let _lastHoverPayload = null;
   let _confirming = false;  // 防止确认过程中重复触发
 
   // 复制文本到剪贴板（兼容旧浏览器）
@@ -488,6 +499,7 @@
     if (_pickerActive) return;
     _pickerActive = true;
     _confirming = false;
+    _lastHoverPayload = null;
 
     // 启动前清理可能残留的高亮，防止旧状态干扰
     document.querySelectorAll('.__uff-hl').forEach(el => el.classList.remove('__uff-hl'));
@@ -523,9 +535,10 @@
   let _pageOverlays = [];
   let _pagePickBadge = null;
   let _pagePickInterval = null;
+  let _pagePickObserver = null;
+  let _pagePickScanTimer = null;
 
-  function isVisible(el) {
-    const rect = el.getBoundingClientRect();
+  function isVisible(el, rect = el.getBoundingClientRect()) {
     if (rect.width < 2 || rect.height < 2) return false;
     const style = window.getComputedStyle(el);
     if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') return false;
@@ -549,11 +562,27 @@
     window.addEventListener('resize', _onPageScroll, true);
     window.addEventListener('resize', _onPageScrollEnd, true);
 
-    // 每 500ms 刷新一次，兼容 div 内部滚动等 window scroll 监听不到的场景
+    // DOM 变化触发合并扫描，避免固定周期全页面 querySelectorAll
+    _pagePickObserver = new MutationObserver(function(records) {
+      const externalChange = records.some(record => {
+        const target = record.target.nodeType === 1 ? record.target : record.target.parentElement;
+        return !target?.closest('.__uff-page-pick-overlay, #__uff_page_pick_badge, .uff-toast') &&
+          Array.from(record.addedNodes).concat(Array.from(record.removedNodes)).some(node =>
+            node.nodeType === 1 && !node.matches('.__uff-page-pick-overlay, #__uff_page_pick_badge, .uff-toast'));
+      });
+      if (!externalChange || _pagePickScanTimer) return;
+      _pagePickScanTimer = setTimeout(function() {
+        _pagePickScanTimer = null;
+        if (_pagePickerActive) scanPageFields();
+      }, 120);
+    });
+    if (document.body) _pagePickObserver.observe(document.body, { childList: true, subtree: true });
+    let scanTick = 0;
     _pagePickInterval = setInterval(function() {
       if (!_pagePickerActive) return;
       refreshPageOverlays();
-      scanPageFields();
+      // CSS/祖先可见性变化无 childList 事件，低频兜底仍能发现这些字段
+      if (++scanTick % 4 === 0) scanPageFields();
     }, 500);
   }
 
@@ -571,6 +600,8 @@
     if (_pageScrollRAF) { cancelAnimationFrame(_pageScrollRAF); _pageScrollRAF = null; }
     clearTimeout(_pageScanDebounce);
     if (_pagePickInterval) { clearInterval(_pagePickInterval); _pagePickInterval = null; }
+    if (_pagePickObserver) { _pagePickObserver.disconnect(); _pagePickObserver = null; }
+    clearTimeout(_pagePickScanTimer); _pagePickScanTimer = null;
   }
 
   function scanPageFields() {
@@ -583,13 +614,10 @@
       '.el-textarea__inner'
     ];
     const elements = document.querySelectorAll(selectors.join(', '));
+    const existingTargets = new Set(_pageOverlays.map(o => o.__targetEl));
     elements.forEach(function(el, idx) {
-      if (!isVisible(el)) return;
-      // 对于自定义组件，以容器为边界
-      const target = el.classList.contains('ant-select') ? el : el;
-      // 已存在该元素的 overlay 则跳过
-      if (_pageOverlays.some(o => o.__targetEl === target)) return;
-      createPageOverlay(target, idx);
+      if (existingTargets.has(el) || !isVisible(el)) return;
+      createPageOverlay(el, idx);
     });
     updatePagePickBadge();
   }
@@ -635,14 +663,15 @@
 
     chrome.storage.local.get('__pagePickedCandidates', function(data) {
       const arr = data.__pagePickedCandidates || [];
-      // 简单去重：相同 selector 不再添加
+      // 已在预选列表中：同步 overlay 的「已加入」外观，避免用户误以为按钮无效
       if (arr.some(f => f.selector === selector)) {
+        if (overlay) overlay.classList.add('added');
         showToast('该字段已在预选列表中', 'warning');
         return;
       }
       arr.push(field);
       chrome.storage.local.set({ __pagePickedCandidates: arr }, function() {
-        overlay.classList.add('added');
+        if (overlay) overlay.classList.add('added');
         updatePagePickBadge();
         showToast('✅ 已加入预选：' + (label || selector), 'success', 1400);
       });
@@ -652,6 +681,7 @@
   function updatePagePickBadge() {
     if (!_pagePickBadge) return;
     chrome.storage.local.get('__pagePickedCandidates', function(data) {
+      if (!_pagePickerActive || !_pagePickBadge) return;
       const count = (data.__pagePickedCandidates || []).length;
       _pagePickBadge.textContent = '📋 页面拾取模式 · 已加入预选 ' + count + ' 个字段  |  按 ESC 退出';
     });
@@ -660,8 +690,11 @@
   // 滚动时动态刷新所有 overlay 位置
   let _pageScrollRAF = null;
   function _onPageScroll() {
-    if (_pageScrollRAF) cancelAnimationFrame(_pageScrollRAF);
-    _pageScrollRAF = requestAnimationFrame(refreshPageOverlays);
+    if (_pageScrollRAF) return;
+    _pageScrollRAF = requestAnimationFrame(function() {
+      _pageScrollRAF = null;
+      if (_pagePickerActive) refreshPageOverlays();
+    });
   }
 
   let _pageScanDebounce = null;
@@ -673,18 +706,24 @@
   }
 
   function refreshPageOverlays() {
-    _pageOverlays.forEach(function(overlay) {
+    // 先完成所有布局读取，再移除节点/写入样式，避免每个字段读写交错
+    const measurements = _pageOverlays.map(function(overlay) {
       const el = overlay.__targetEl;
-      if (!el || !document.body.contains(el)) { overlay.remove(); return; }
+      if (!el || !el.isConnected) return { overlay, detached: true };
       const rect = el.getBoundingClientRect();
-      const visible = isVisible(el) && rect.bottom > 0 && rect.top < window.innerHeight;
-      overlay.style.display = visible ? 'block' : 'none';
+      return { overlay, rect, visible: isVisible(el, rect) && rect.bottom > 0 && rect.top < window.innerHeight };
+    });
+    _pageOverlays = [];
+    measurements.forEach(function({ overlay, rect, visible, detached }) {
+      if (detached) { overlay.remove(); return; }
+      _pageOverlays.push(overlay);
+      const display = visible ? 'block' : 'none';
+      if (overlay.style.display !== display) overlay.style.display = display;
       if (!visible) return;
-      // fixed 定位直接取视口坐标
-      overlay.style.left   = rect.left + 'px';
-      overlay.style.top    = rect.top + 'px';
-      overlay.style.width  = rect.width + 'px';
-      overlay.style.height = rect.height + 'px';
+      for (const [prop, value] of Object.entries({ left: rect.left, top: rect.top, width: rect.width, height: rect.height })) {
+        const next = value + 'px';
+        if (overlay.style[prop] !== next) overlay.style[prop] = next;
+      }
     });
   }
 
@@ -715,10 +754,13 @@
       const selector = getSel(el);
       const type     = getElType(el);
       const label    = getLabel(el) || el.name || el.id || '';
+      const payload = JSON.stringify([selector, type, label]);
+      if (_lastHoverPayload === payload) return;
+      _lastHoverPayload = payload;
       // Send to background → stored in storage → popup polls it
       chrome.runtime.sendMessage({
         action: 'pickerHover', selector, type, label
-      }).catch(() => {});
+      }).catch(() => { if (_lastHoverPayload === payload) _lastHoverPayload = null; });
     }, 80);
   }
 
@@ -865,6 +907,7 @@
       return true;
     }
 
+    
     // Stop page picker mode
     if (msg.action === 'stopPagePicker') {
       stopPagePicker();
@@ -945,7 +988,9 @@
           }
         }
         else if (step.type === 'wait') {
-          const ms = Math.max(100, Math.min(30000, step.waitMs || 1000));
+          // 步骤编辑器写的是 step.ms；兼容旧数据中的 waitMs / wait，避免等待时长被静默忽略
+          const waitValue = step.ms != null ? step.ms : (step.waitMs != null ? step.waitMs : step.wait);
+          const ms = Math.max(100, Math.min(30000, Number(waitValue) || 1000));
           showToast(`${prefix} ⏱ 等待 ${ms}ms`, 'info', 1000);
           await sleep(ms);
         }
@@ -1006,14 +1051,23 @@
       const existing = findElement(selector);
       if (existing) return resolve(existing);
       const start = Date.now();
+      let timer = null;
+      let settled = false;
+      const finish = el => {
+        if (settled) return;
+        settled = true;
+        obs.disconnect();
+        if (timer !== null) clearTimeout(timer);
+        resolve(el);
+      };
       const obs = new MutationObserver(() => {
         const el = findElement(selector);
-        if (el) { obs.disconnect(); resolve(el); }
-        else if (Date.now() - start > timeout) { obs.disconnect(); resolve(null); }
+        if (el) finish(el);
+        else if (Date.now() - start > timeout) finish(null);
       });
       if (document.body) obs.observe(document.body, { childList: true, subtree: true });
-      // 兜底超时
-      setTimeout(() => { if (document.body) obs.disconnect(); resolve(findElement(selector)); }, timeout);
+      // 成功路径同样清理兜底计时器，不再在超时时重复查询
+      timer = setTimeout(() => finish(findElement(selector)), timeout);
     });
   }
 
@@ -1182,7 +1236,8 @@
       if (!fieldMap.hasOwnProperty(fid)) continue;
       var def = fieldMap[fid];
       var val = config[fid];
-      if (!val || !String(val).trim()) continue;
+      // 0 / false 是合法值（数值、复选框），不能用 !val 判空后跳过
+      if (val === undefined || val === null || !String(val).trim()) continue;
       if (window.__uff && window.__uff.resolveTemplateValue) {
         val = window.__uff.resolveTemplateValue(val);
         if (!String(val).trim()) continue;
@@ -1190,11 +1245,29 @@
       var el = window.__uff && window.__uff.findElement ? window.__uff.findElement(def.selector) : document.querySelector(def.selector);
       if (!el) { f++; continue; }
       if (!overwrite) {
-        var cur = el.value || el.textContent;
-        if (cur && cur.trim()) continue;
+        // select 的 textContent 是所有选项文本，不能用它判断“已有值”；
+        // checkbox/radio 看 checked，其余表单元素看 value
+        var cur;
+        if (el.tagName === 'INPUT' && (el.type === 'checkbox' || el.type === 'radio')) {
+          cur = el.checked ? 'true' : '';
+        } else if (el.tagName === 'SELECT' || el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') {
+          cur = el.value;
+        } else {
+          cur = el.value != null ? el.value : el.textContent;
+        }
+        if (cur && String(cur).trim()) continue;
       }
       try {
-        if (def.type === 'select') {
+        if (el.tagName === 'INPUT' && (el.type === 'checkbox' || el.type === 'radio')) {
+          // 自动填充与手动填充保持一致：复选框/单选设置 checked 而非 value
+          var autoChecked = val === true || val === 1 || /^(true|1|yes|on|checked)$/i.test(String(val).trim());
+          var autoCheckedSetter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'checked');
+          if (autoCheckedSetter && autoCheckedSetter.set) autoCheckedSetter.set.call(el, autoChecked);
+          else el.checked = autoChecked;
+          el.dispatchEvent(new Event('input',  { bubbles: true }));
+          el.dispatchEvent(new Event('change', { bubbles: true }));
+          s++;
+        } else if (def.type === 'select') {
           if (el.tagName === 'SELECT') {
             if (window.__uff && window.__uff.setSelectValue) {
               if (window.__uff.setSelectValue(el, val)) s++; else f++;
@@ -1252,19 +1325,29 @@
     var retryCount = 0;
     var observer = null;
     var debounceTimer = null;
+    var observerTimer = null;
+
+    var generation = st ? st.generation : 0;
+    function isCurrent() { return !st || !st.isCurrent || st.isCurrent(generation); }
 
     function doAttempt() {
-      if (!shouldAutoFill()) { cleanup(); return; }
+      if (!isCurrent() || !shouldAutoFill()) { cleanup(); return; }
 
       var totalS = 0, totalF = 0;
       var seen = new Set();
+      // 仅复用当前尝试中的纯配置映射；重试仍重建，绝不跨填充缓存 DOM
+      var profileFieldMaps = new Map();
       group.forEach(function(item) {
         if (seen.has(item.preset.id)) return;
         seen.add(item.preset.id);
-        var fieldMap = {};
-        (item.profile.fields || []).forEach(function(f) {
-          fieldMap[f.id] = { selector: f.selector, type: f.type };
-        });
+        var fieldMap = profileFieldMaps.get(item.profile);
+        if (!fieldMap) {
+          fieldMap = {};
+          (item.profile.fields || []).forEach(function(f) {
+            fieldMap[f.id] = { selector: f.selector, type: f.type };
+          });
+          profileFieldMaps.set(item.profile, fieldMap);
+        }
         // 解析共享字段引用，自动填充使用最新统一值
         var resolvedConfig = {};
         var rawData = item.preset.data || {};
@@ -1291,16 +1374,24 @@
         retryCount++;
         if (!observer) {
           observer = new MutationObserver(function() {
-            // ★ debounce：500ms 内的连续变动只触发一次重试
-            clearTimeout(debounceTimer);
+            if (!isCurrent() || !shouldAutoFill()) { cleanup(); return; }
+            // 首次变更调度，后续变更合并；持续变动不会无限延后重试
+            if (debounceTimer) return;
             debounceTimer = setTimeout(function() {
+              debounceTimer = null;
               if (observer) { observer.disconnect(); observer = null; }
+              clearTimeout(observerTimer); observerTimer = null;
               doAttempt();
             }, 500);
           });
-          observer.observe(document.body, { childList: true, subtree: true });
+          if (document.body) observer.observe(document.body, { childList: true, subtree: true });
         }
-        setTimeout(function() { if (observer) { observer.disconnect(); observer = null; } }, retryDelay);
+        clearTimeout(observerTimer);
+        observerTimer = setTimeout(function() {
+          observerTimer = null;
+          if (!isCurrent() || !shouldAutoFill()) { cleanup(); return; }
+          if (observer) { observer.disconnect(); observer = null; }
+        }, retryDelay);
       } else if (totalF > 0) {
         markAutoFillDone();
         showAutoToast('🤖 自动填充：URL 匹配成功，但字段选择器未找到，请检查配置', 'warning');
@@ -1315,10 +1406,11 @@
       function cleanup() {
         if (observer) { observer.disconnect(); observer = null; }
         if (debounceTimer) { clearTimeout(debounceTimer); debounceTimer = null; }
+        if (observerTimer) { clearTimeout(observerTimer); observerTimer = null; }
       }
     }
 
-    setTimeout(doAttempt, delayMs);
+    setTimeout(function() { if (isCurrent()) doAttempt(); }, delayMs);
   }
 
   async function run(fromSPA) {
@@ -1755,8 +1847,8 @@
       if (act === 'default') doDefaultFill();
       else if (act === 'flow') doRunFlow();
       else if (act === 'settings') {
-        var uff = window.__uff;
-        if (uff && uff.showToast) uff.showToast('功能待开发', 'info', 1800);
+        // 打开扩展配置面板（背景页创建独立窗口，避免 window.open 被拦截）
+        openPopup();
       }
     }
     dragButton = null;
