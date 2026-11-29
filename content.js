@@ -163,6 +163,8 @@
     if (el.tagName === 'SELECT')   return 'select';
     if (el.tagName === 'TEXTAREA') return 'textarea';
     if (el.tagName === 'INPUT' && (el.type === 'time' || el.type === 'date')) return el.type;
+    // ★ FX-05：checkbox / radio 识别
+    if (el.tagName === 'INPUT' && (el.type === 'checkbox' || el.type === 'radio')) return el.type;
     // 常见自定义下拉组件容器或输入框识别为 select
     if (el.classList) {
       const cls = el.className;
@@ -278,7 +280,11 @@
     }));
     let hit = opts.find(o => o.value === v);
     if (!hit) hit = opts.find(o => o.text === v);
-    if (!hit) hit = opts.find(o => o.value.includes(v) || o.text.includes(v));
+    // ★ FX-05：包含匹配多命中时视为不明确，不取第一个
+    if (!hit) {
+      const fuzzy = opts.filter(o => o.value.includes(v) || o.text.includes(v));
+      if (fuzzy.length === 1) hit = fuzzy[0];
+    }
     if (!hit) return false;
     const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')?.set;
     if (setter) setter.call(el, hit.option.value); else el.value = hit.option.value;
@@ -371,26 +377,106 @@
       return true;
     }
 
-    if (pickOption()) return true;
+    // ★ P7：搜索输入框提前声明，供 pickOption 命中后的同步校验（isSelected）使用
+    const searchInput = container.querySelector('.ant-select-selection-search-input, .el-input__inner, input[role="combobox"], input:not([type="hidden"])');
+
+    // 2. 同步命中选项 —— ★ P7：命中后必须校验选中态，不得无校验 return true
+    if (pickOption()) {
+      if (isSelected()) return true;
+      // 组件选中态可能异步渲染：先返回 pending，稍后复核，失败补 Toast
+      verifyAndReport(3);
+      return 'pending';
+    }
 
     // 3. 可搜索下拉：尝试在输入框输入值触发筛选后再选
+    // ★ FX-05：未命中不得计成功 —— 调度异步路径后返回 'pending'，完成后校验选中文本/输入框值
+    if (!searchInput || searchInput.offsetParent === null || searchInput.readOnly || searchInput.style.opacity === '0') {
+      // 无可用的搜索输入框且同步未命中：明确失败，不算成功
+      return false;
+    }
+
+    function getSelectedText() {
+      const dispNodes = container.querySelectorAll('.ant-select-selection-item, .el-select__selected-item, .el-select__tags-text, .ivu-select-selected-value, .select2-selection__rendered, .ms-choice > span, .chosen-single > span, .arco-select-view-value, .semi-select-content, .n-base-selection-label, .bk-select-name, .mantine-Select-input');
+      let disp = '';
+      dispNodes.forEach(n => { const t = (n.textContent || '').trim(); if (t) disp += t + ' '; });
+      return disp.trim();
+    }
+    function isSelected() {
+      // 校验选中文本或输入框值（大小写不敏感，允许展示文本包含目标）
+      const disp = getSelectedText().toLowerCase();
+      if (disp && (disp === rawLower || disp.includes(rawLower))) return true;
+      const iv = searchInput ? String(searchInput.value || '').trim().toLowerCase() : '';
+      if (iv && (iv === rawLower || iv.includes(rawLower))) return true;
+      return false;
+    }
+    function reportFail(reason) {
+      const actual = (getSelectedText() || (searchInput ? String(searchInput.value || '') : '')).trim() || '(空)';
+      console.warn('[UFF] 自定义下拉填充校验失败：' + reason, { selector: getSel(root), val: raw, actual });
+      try { showToast('⚠️ 自定义下拉「' + raw + '」' + reason, 'warning'); } catch (_e) {}
+    }
+    function verifyAndReport(attempts) {
+      if (isSelected()) return;
+      if (attempts > 0) { setTimeout(() => verifyAndReport(attempts - 1), 300); return; }
+      reportFail('填充后校验失败');
+    }
+
     setTimeout(function() {
-      const input = container.querySelector('.ant-select-selection-search-input, .el-input__inner, input[role="combobox"], input:not([type="hidden"])');
-      if (input && input.offsetParent !== null && !input.readOnly && input.style.opacity !== '0') {
-        input.focus();
-        input.value = raw;
-        input.dispatchEvent(new Event('input',  { bubbles: true }));
-        input.dispatchEvent(new Event('change', { bubbles: true }));
-        setTimeout(pickOption, 160);
+      if (searchInput.offsetParent === null || searchInput.readOnly || searchInput.style.opacity === '0') {
+        reportFail('搜索输入框不可用');
+        return;
       }
+      searchInput.focus();
+      searchInput.value = raw;
+      searchInput.dispatchEvent(new Event('input',  { bubbles: true }));
+      searchInput.dispatchEvent(new Event('change', { bubbles: true }));
+      // 输入后下拉重新渲染，稍等再尝试选中
+      setTimeout(function() {
+        const ok = pickOption();
+        if (ok) {
+          // 选中后异步校验，不静默吞掉失败
+          verifyAndReport(3);
+        } else {
+          reportFail('未找到匹配选项');
+        }
+      }, 160);
     }, 120);
 
-    return true;
+    return 'pending';
+  }
+
+  // ★ P1：回读等价判定 —— 允许页面 formatter 同步改写（trim/大小写/日期补零），
+  //   但回读为空（真实空值 / 浏览器拒绝的非法日期）一律视为失败。
+  function normalizeFillValue(v) { return String(v == null ? '' : v).trim().toLowerCase(); }
+  // ★ P1：date 输入框只接受 yyyy-mm-dd；对合法但未补零的 YYYY-M-D 先补零，避免误判失败
+  function padDateForInput(v) {
+    const m = /^(\d{4})-(\d{1,2})-(\d{1,2})$/.exec(String(v == null ? '' : v).trim());
+    if (!m) return String(v == null ? '' : v);
+    return m[1] + '-' + String(+m[2]).padStart(2, '0') + '-' + String(+m[3]).padStart(2, '0');
+  }
+  // ★ FX-05：time 输入框只接受 HH:MM / HH:MM:SS；对合法但未补零的 H:MM(:SS) 先补零，
+  //   否则浏览器写入后清空，合法时间会被误判为失败。非法值原样写入，由回读为空判定失败。
+  function padTimeForInput(v) {
+    const m = /^(\d{1,2}):(\d{2})(?::(\d{2}))?$/.exec(String(v == null ? '' : v).trim());
+    if (!m) return String(v == null ? '' : v);
+    const hh = String(+m[1]).padStart(2, '0');
+    return m[3] == null ? hh + ':' + m[2] : hh + ':' + m[2] + ':' + m[3];
+  }
+  function valuesEquivalent(after, written, isDateType) {
+    const a = String(after == null ? '' : after);
+    const w = String(written == null ? '' : written);
+    if (!a.trim()) return false;
+    if (a === w) return true;
+    if (isDateType) {
+      const ra = a.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
+      const rw = w.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
+      if (ra && rw) return +ra[1] === +rw[1] && +ra[2] === +rw[2] && +ra[3] === +rw[3];
+    }
+    return normalizeFillValue(a) === normalizeFillValue(w);
   }
 
   // ── Core fill ─────────────────────────────────────────
   function doFill(config, fieldMap) {
-    let success = 0, fail = 0;
+    let success = 0, fail = 0, pending = 0;
     const failedFields = []; // ★ 记录失败字段详情，便于排查
     for (const [fid, def] of Object.entries(fieldMap)) {
       let val = config[fid];
@@ -401,20 +487,28 @@
       if (!el) { fail++; failedFields.push({ fid, selector: def.selector, reason: '元素未找到' }); continue; }
       try {
         // 复选框/单选框必须设置 checked，而不是 value
+        // 按元素实际类型识别（兼容未在 def.type 中标注 checkbox/radio 的配置）
         if (el.tagName === 'INPUT' && (el.type === 'checkbox' || el.type === 'radio')) {
-          var checked = val === true || val === 1 || /^(true|1|yes|on|checked)$/i.test(String(val).trim());
-          var checkedSetter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'checked')?.set;
-          if (checkedSetter) checkedSetter.call(el, checked); else el.checked = checked;
-          el.dispatchEvent(new Event('input', { bubbles: true }));
+          // ★ FX-05 / P1：原生 checked setter 写入，派发 click/input/change 后以最终回读为准
+          // （Chromium 下 new Event('click') 不会触发原生翻转；MouseEvent('click') 才会，故用 Event）
+          const wantChecked = !/^(false|0|off|no|unchecked|)$/i.test(String(val).trim());
+          const checkedSetter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'checked')?.set;
+          checkedSetter ? checkedSetter.call(el, wantChecked) : (el.checked = wantChecked);
+          el.dispatchEvent(new Event('click',  { bubbles: true }));
+          el.dispatchEvent(new Event('input',  { bubbles: true }));
           el.dispatchEvent(new Event('change', { bubbles: true }));
-          success++;
+          if (el.checked === wantChecked) success++;
+          else { fail++; failedFields.push({ fid, selector: def.selector, reason: 'checked 回读不一致', actual: el.checked }); }
         } else if (def.type === 'text' || def.type === 'textarea') {
           const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
           const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
-          setter ? setter.call(el, String(val)) : (el.value = String(val));
+          const written = String(val);
+          setter ? setter.call(el, written) : (el.value = written);
           el.dispatchEvent(new Event('input',  { bubbles: true }));
           el.dispatchEvent(new Event('change', { bubbles: true }));
-          success++;
+          // ★ P1：派发后做最终回读；页面同步格式化（trim/大写）不判失败，回读为空才失败
+          if (valuesEquivalent(el.value, written, false)) success++;
+          else { fail++; failedFields.push({ fid, selector: def.selector, reason: '写入后回读不一致', actual: el.value }); }
         } else if (def.type === 'select') {
           // 原生 <select>
           if (el.tagName === 'SELECT') {
@@ -423,21 +517,27 @@
           }
           // Ant Design / Element UI / MUI / React-Select 等自定义下拉
           else {
-            if (setCustomSelectValue(el, val)) success++;
-            else { fail++; failedFields.push({ fid, selector: def.selector, reason: '自定义下拉展开失败' }); }
+            const r = setCustomSelectValue(el, val);
+            if (r === true) success++;
+            else if (r === false) { fail++; failedFields.push({ fid, selector: def.selector, reason: '自定义下拉展开失败' }); }
+            else pending++; // 'pending'：已调度异步填充，完成后校验失败会补 Toast
           }
         } else if (def.type === 'time' || def.type === 'date') {
           const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
-          setter ? setter.call(el, String(val)) : (el.value = String(val));
+          // ★ FX-05 / P1：date 写入前补零（浏览器拒绝 YYYY-M-D）；time 写入前补零（浏览器拒绝 H:MM）
+          const written = def.type === 'date' ? padDateForInput(String(val)) : padTimeForInput(String(val));
+          setter ? setter.call(el, written) : (el.value = written);
           el.dispatchEvent(new Event('input',  { bubbles: true }));
           el.dispatchEvent(new Event('change', { bubbles: true }));
-          success++;
+          // ★ P1：派发后最终回读；日期/时间补零或格式化不判失败，真实空值/非法值（回读为空）判失败
+          if (valuesEquivalent(el.value, written, def.type === 'date')) success++;
+          else { fail++; failedFields.push({ fid, selector: def.selector, reason: '写入后回读不一致', actual: el.value }); }
         }
       } catch (e) { fail++; failedFields.push({ fid, selector: def.selector, reason: e.message }); console.debug('[UFF]', fid, e.message); }
     }
     const firstSel = Object.values(fieldMap)[0]?.selector;
     if (firstSel) findElement(firstSel)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-    return { success, fail, failedFields };
+    return { success, fail, pending, failedFields };
   }
 
   // ── Real-time hover picker state ──────────────────────
@@ -842,12 +942,15 @@
       if (window.__uffAutoFillState) window.__uffAutoFillState.markDone();
       const result = doFill(msg.config || {}, msg.fieldMap || {});
       // ★ 增强反馈：失败时附带失败字段详情到 console
+      const pendingInfo = result.pending ? `，${result.pending} 个校验中` : '';
       if (result.fail > 0 && result.failedFields?.length) {
         console.warn('[UFF] 失败字段：', result.failedFields);
         const sample = result.failedFields.slice(0, 2).map(f => f.selector).join(', ');
-        showToast(`填充完成 ${result.success} 字段，失败 ${result.fail} 个：${sample}${result.failedFields.length > 2 ? '...' : ''}`, 'warning');
+        showToast(`填充完成 ${result.success} 字段，失败 ${result.fail} 个：${sample}${result.failedFields.length > 2 ? '...' : ''}${pendingInfo}`, 'warning');
       } else if (result.success > 0) {
-        showToast(`填充完成！${result.success} 个字段`, 'success');
+        showToast(`填充完成！${result.success} 个字段${pendingInfo}`, 'success');
+      } else if (result.pending > 0) {
+        showToast(`填充完成！${result.pending} 个字段校验中`, 'success');
       } else {
         showToast('未匹配到任何字段，请检查选择器', 'error');
       }
@@ -879,7 +982,8 @@
         // ★ 修复：preset.data 可能为 undefined（畸形数据），防御性默认 {}
         // ★ 解析共享字段引用，确保热键/右键菜单使用最新统一值
         const result = doFill(resolveSharedValues(preset.data || {}, profile.sharedValues), fieldMap);
-        if (result.success>0) showToast(`快捷填充 ${result.success} 个字段`,'success');
+        if (result.success > 0) showToast(`快捷填充 ${result.success} 个字段`,'success');
+        else if (result.pending > 0) showToast(`快捷填充 ${result.pending} 个字段校验中`,'success');
         else showToast('未填充任何字段','error');
         sendResponse({ result });
       });
@@ -981,7 +1085,10 @@
           const r = doFill(step.config, step.fieldMap);
           if (r.success > 0) {
             executed++;
-            showToast(`${prefix} ✨ 填充 ${r.success} 字段${r.fail ? ' / 失败 ' + r.fail : ''}`, 'success', 1500);
+            showToast(`${prefix} ✨ 填充 ${r.success} 字段${r.fail ? ' / 失败 ' + r.fail : ''}${r.pending ? ' / 校验中 ' + r.pending : ''}`, 'success', 1500);
+          } else if (r.pending > 0) {
+            executed++;
+            showToast(`${prefix} ✨ 填充 ${r.pending} 字段校验中`, 'success', 1500);
           } else {
             failed++;
             showToast(`${prefix} ⚠️ 未匹配到字段`, 'warning');
@@ -1030,6 +1137,9 @@
           if (r.success > 0) {
             executed++;
             showToast(`${prefix} ✨ 弹窗填充 ${r.success} 字段`, 'success', 1500);
+          } else if (r.pending > 0) {
+            executed++;
+            showToast(`${prefix} ✨ 弹窗填充 ${r.pending} 字段校验中`, 'success', 1500);
           } else {
             failed++;
             showToast(`${prefix} ⚠️ 弹窗字段未匹配`, 'warning');
@@ -1231,7 +1341,7 @@
   }
 
   function autoFill(config, fieldMap, overwrite) {
-    var s = 0, f = 0;
+    var s = 0, f = 0, p = 0;
     for (var fid in fieldMap) {
       if (!fieldMap.hasOwnProperty(fid)) continue;
       var def = fieldMap[fid];
@@ -1246,16 +1356,27 @@
       if (!el) { f++; continue; }
       if (!overwrite) {
         // select 的 textContent 是所有选项文本，不能用它判断“已有值”；
-        // checkbox/radio 看 checked，其余表单元素看 value
+        // ★ FX-05 / P6：按控件类型判断是否已有值（select 看选中项是否为占位，checkbox/radio 看 checked，其余看 value）
         var cur;
         if (el.tagName === 'INPUT' && (el.type === 'checkbox' || el.type === 'radio')) {
-          cur = el.checked ? 'true' : '';
-        } else if (el.tagName === 'SELECT' || el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') {
-          cur = el.value;
+          // 优先按元素实际类型判断，即使 def.type 未标注 checkbox/radio
+          if (el.checked) continue;
+        } else if (def.type === 'select') {
+          if (el.tagName === 'SELECT') {
+            // ★ P6：以选中项的 disabled/value 判定占位项：
+            //   非占位（有真实默认值）才跳过；index>0 但 value 为空视为未选中，继续填充
+            var selOpt = el.selectedOptions && el.selectedOptions[0];
+            var isPlaceholder = !selOpt || selOpt.disabled || String(selOpt.value || '').trim() === '';
+            if (!isPlaceholder) continue;
+          } else {
+            cur = ((el.value || '') + ' ' + (el.textContent || '')).trim();
+            if (cur) continue;
+          }
         } else {
+          // 表单元素看 value；非表单元素回退 textContent
           cur = el.value != null ? el.value : el.textContent;
+          if (cur && String(cur).trim()) continue;
         }
-        if (cur && String(cur).trim()) continue;
       }
       try {
         if (el.tagName === 'INPUT' && (el.type === 'checkbox' || el.type === 'radio')) {
@@ -1284,8 +1405,22 @@
               if (ok) { el.dispatchEvent(new Event('change', { bubbles: true })); s++; } else f++;
             }
           } else if (window.__uff && window.__uff.setCustomSelectValue) {
-            if (window.__uff.setCustomSelectValue(el, val)) s++; else f++;
+            // ★ P4：只有 confirmed true 计成功；'pending' 单独计校验中，不计入成功
+            var cr = window.__uff.setCustomSelectValue(el, val);
+            if (cr === true) s++;
+            else if (cr === 'pending') p++;
+            else f++;
           } else { f++; }
+        } else if (def.type === 'checkbox' || def.type === 'radio') {
+          // ★ FX-05：自动填充同样按控件类型处理 checkbox/radio（原生 setter + click/change + 回读校验）
+          var wantChecked = !/^(false|0|off|no|unchecked|)$/i.test(String(val).trim());
+          var chkSetter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'checked');
+          if (chkSetter && chkSetter.set) chkSetter.set.call(el, wantChecked); else el.checked = wantChecked;
+          el.dispatchEvent(new Event('click',  { bubbles: true }));
+          // ★ R7-F3：与 doFill 保持一致，写入 → click/input/change → 回读
+          el.dispatchEvent(new Event('input',  { bubbles: true }));
+          el.dispatchEvent(new Event('change', { bubbles: true }));
+          if (el.checked === wantChecked) s++; else f++;
         } else {
           var proto  = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
           var setter = Object.getOwnPropertyDescriptor(proto, 'value');
@@ -1296,7 +1431,7 @@
         }
       } catch (_) { f++; }
     }
-    return { s: s, f: f };
+    return { s: s, f: f, p: p };
   }
 
   function showAutoToast(msg, type) {
@@ -1333,7 +1468,7 @@
     function doAttempt() {
       if (!isCurrent() || !shouldAutoFill()) { cleanup(); return; }
 
-      var totalS = 0, totalF = 0;
+      var totalS = 0, totalF = 0, totalP = 0;
       var seen = new Set();
       // 仅复用当前尝试中的纯配置映射；重试仍重建，绝不跨填充缓存 DOM
       var profileFieldMaps = new Map();
@@ -1360,12 +1495,14 @@
           }
         }
         var res = autoFill(resolvedConfig, fieldMap, item.overwrite);
-        totalS += res.s; totalF += res.f;
+        totalS += res.s; totalF += res.f; totalP += (res.p || 0);
       });
 
-      if (totalS > 0) {
+      if (totalS > 0 || totalP > 0) {
         markAutoFillDone();
-        showAutoToast('🤖 自动填充：' + names.join('、') + ' — 成功 ' + totalS + ' 个字段', 'success');
+        // ★ P4：摘要区分“成功 N / 校验中 M”，pending 不计入成功数
+        var statMsg = '成功 ' + totalS + ' 个字段' + (totalP > 0 ? ' / 校验中 ' + totalP : '');
+        showAutoToast('🤖 自动填充：' + names.join('、') + ' — ' + statMsg, totalS > 0 ? 'success' : 'warning');
         cleanup();
         return;
       }
@@ -1495,40 +1632,23 @@
   })();
 
   // ★ 修复 jumpFill 竞态：启动时先检查是否有 jumpFill 待处理数据
-  // 若有，立即填充并抑制自动填充，避免自动填充先触发填错数据
-  function checkPendingJumpFill() {
+  // ★ FX-08：jumpFill 的填充由 background 在 tab complete 后统一发送 fillDirect（单一消费者），
+  //   content 只读取 pending 状态用于抑制自动填充，避免双重填充
+  async function checkPendingJumpFill() {
     try {
-      chrome.runtime.sendMessage({ action: 'checkJumpFill' }).then(function(resp) {
-        if (resp && resp.config && resp.fieldMap) {
-          // 抑制自动填充
-          if (window.__uffAutoFillState) window.__uffAutoFillState.markDone();
-          // 等待 DOM 就绪后填充
-          var doJumpFill = function() {
-            var uff = window.__uff;
-            if (!uff || !uff.doFill) { return; }
-            var result = uff.doFill(resp.config || {}, resp.fieldMap || {});
-            if (result.success > 0) {
-              uff.showToast('🔗 跳转填充完成！' + result.success + ' 个字段', 'success');
-            } else {
-              uff.showToast('⚠️ 跳转填充未匹配到字段，请检查选择器', 'warning');
-            }
-          };
-          if (document.readyState === 'loading') {
-            document.addEventListener('DOMContentLoaded', doJumpFill);
-          } else {
-            // 给页面框架一点时间渲染
-            setTimeout(doJumpFill, 300);
-          }
-        }
-      }).catch(function() {});
+      // ★ P9：await 消息返回后再启动自动填充，消除“抑制 vs 填充”竞态
+      var resp = await chrome.runtime.sendMessage({ action: 'checkJumpFill' });
+      if (resp && resp.config && resp.fieldMap) {
+        // 抑制自动填充（实际填充由 background 完成）
+        if (window.__uffAutoFillState) window.__uffAutoFillState.markDone();
+      }
     } catch (_) {}
   }
 
   if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', function() { checkPendingJumpFill(); run(false); });
+    document.addEventListener('DOMContentLoaded', async function() { await checkPendingJumpFill(); run(false); });
   } else {
-    checkPendingJumpFill();
-    run(false);
+    (async function() { await checkPendingJumpFill(); run(false); })();
   }
 })();
 
@@ -1670,7 +1790,9 @@
     }
     var r = uff.doFill(resolvedData, fieldMap);
     if (r.success > 0) {
-      uff.showToast('已填充「' + preset.name + '」(' + r.success + ' 字段' + (r.fail ? ' / 失败 ' + r.fail : '') + ')', 'success');
+      uff.showToast('已填充「' + preset.name + '」(' + r.success + ' 字段' + (r.fail ? ' / 失败 ' + r.fail : '') + (r.pending ? ' / 校验中 ' + r.pending : '') + ')', 'success');
+    } else if (r.pending > 0) {
+      uff.showToast('已填充「' + preset.name + '」(' + r.pending + ' 字段校验中)', 'success');
     } else {
       uff.showToast('未匹配到字段，请检查选择器', 'warning');
     }

@@ -141,6 +141,14 @@ field-fill/
 
 ---
 
+## 🗺️ 文档与路线图
+
+- 📖 [Wiki 使用文档](https://github.com/Luogoddes/field-fill/wiki)
+- 🧾 [待实现功能清单](./docs/BACKLOG.md)
+- ℹ️ `docs/PRD.md` 与 `docs/Technical-Architecture.md` 内容基于早期版本撰写，与当前实现存在偏差，待重写（见 [BACKLOG](./docs/BACKLOG.md)）
+
+---
+
 ## 📝 更新日志
 
 ### v1.4.9 (2026-10-28)
@@ -226,7 +234,7 @@ field-fill/
 
 ## 📄 许可证
 
-[MIT License](./LICENSE)
+MIT License（仓库根目录暂未包含 LICENSE 文件，详见 Edge Add-ons 商店页面标注）
 
 ---
 

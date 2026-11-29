@@ -106,6 +106,17 @@ const popupWindowStore = {
   }
 };
 
+// 判断两次 URL 的 origin 与 pathname 是否一致（jumpFill 防跳页误填，FX-08）
+// pathname 归一化尾部斜杠（/form 与 /form/ 视为同页，避免服务端跳转误放弃）
+function samePage(urlA, urlB) {
+  try {
+    const a = new URL(urlA), b = new URL(urlB);
+    const pa = a.pathname.replace(/\/+$/, '') || '/';
+    const pb = b.pathname.replace(/\/+$/, '') || '/';
+    return a.origin === b.origin && pa === pb;
+  } catch (_) { return false; }
+}
+
 async function doFillActiveProfile(tabId) {
   const { profiles } = await chrome.storage.local.get('profiles');
   const profileList = Array.isArray(profiles) ? profiles : [];
@@ -118,6 +129,7 @@ async function doFillActiveProfile(tabId) {
     } catch (_) {}
     return false;
   }
+  // ★ FX-08：presets / fields 前加 Array.isArray 兜底，避免畸形数据抛错
   const presets = Array.isArray(active.presets) ? active.presets : [];
   // 全局唯一默认预设：跨所有 Profile 查找 isDefault（与 popup 的 getGlobalDefault 一致）；
   // 找不到时回退到激活 Profile 的第一个预设。
@@ -143,33 +155,46 @@ async function doFillActiveProfile(tabId) {
     if (f && f.id && f.selector) fieldMap[f.id] = { selector: f.selector, type: f.type };
   });
   const config = resolveSharedValues(preset.data || {}, srcProfile.sharedValues);
+  // ★ FX-08：注入/发送失败不静默 —— sendToContent 按需注入，失败由下方 catch 统一 Toast
   try {
     await sendToContent(tabId, { action: 'fillDirect', config, fieldMap });
     return true;
-  } catch (e) { console.warn('[UFF] fill failed:', e.message); return false; }
+  } catch (e) {
+    console.warn('[UFF] fill failed:', e.message);
+    await chrome.tabs.sendMessage(tabId, { action: 'showToast', msg: '⚠️ 填充失败：页面未响应，请刷新后重试', type: 'error' }).catch(() => {});
+    return false;
+  }
 }
 
 // ══════════════════════════════════════════════
 //  Context Menu — plain text title only (no emoji), use 'all' contexts
 // ══════════════════════════════════════════════
-async function setupContextMenu() {
-  const { contextMenuEnabled = true } = await chrome.storage.local.get('contextMenuEnabled');
-  // removeAll/create 使用 callback API；显式等待可避免并发启动时菜单重建竞态，
-  // 也让 Service Worker 在异步操作完成前保持活动。
-  await new Promise(resolve => chrome.contextMenus.removeAll(() => resolve()));
-  if (!contextMenuEnabled) return;
-  await new Promise(resolve => {
-    chrome.contextMenus.create({
-      id: 'uff-fill',
-      title: '字段填充',
-      contexts: ['all']
-    }, () => {
-      if (chrome.runtime.lastError) {
-        console.error('[UFF] menu create error:', chrome.runtime.lastError.message);
-      }
-      resolve();
+// ★ FX-08：模块级 promise 链，串行化 setupContextMenu / rebuildMenu 调用
+let _menuChain = Promise.resolve();
+
+function setupContextMenu() {
+  const run = async () => {
+    // removeAll/create 使用 callback API；显式等待可避免并发启动时菜单重建竞态，
+    // 也让 Service Worker 在异步操作完成前保持活动。
+    const { contextMenuEnabled = true } = await chrome.storage.local.get('contextMenuEnabled');
+    await new Promise(resolve => chrome.contextMenus.removeAll(() => resolve()));
+    if (!contextMenuEnabled) return;
+    await new Promise(resolve => {
+      chrome.contextMenus.create({
+        id: 'uff-fill',
+        title: '字段填充',
+        contexts: ['all']   // 'all' ensures it shows on right-click anywhere
+      }, () => {
+        if (chrome.runtime.lastError) {
+          console.error('[UFF] menu create error:', chrome.runtime.lastError.message);
+        }
+        resolve();
+      });
     });
-  });
+  };
+  const p = _menuChain.then(run, run);
+  _menuChain = p.catch(() => {});
+  return p;
 }
 
 chrome.contextMenus.onClicked.addListener(async (info, tab) => {
@@ -223,12 +248,18 @@ async function migrateData() {
       tags: Array.isArray(p.tags) ? p.tags : [], isDefault: p.isDefault === true, createdAt: p.createdAt || Date.now()
     }));
   }
+  // ★ FX-08：currentConfig 数据不丢 —— 并入 presets（迁移的配置，isDefault）
   if (data.currentConfig && typeof data.currentConfig === 'object' && Object.keys(data.currentConfig).length && !profile.presets.some(p => p.isDefault)) {
     profile.presets.unshift({ id: 'preset-migrated', name: '迁移的配置', data: data.currentConfig, tags: [], isDefault: true, createdAt: Date.now() });
   }
-  const migrated = { profiles: [profile], contextMenuEnabled: typeof data.contextMenuEnabled === 'boolean' ? data.contextMenuEnabled : true };
-  if (typeof data.theme === 'string') migrated.theme = data.theme;
-  await chrome.storage.local.set(migrated);
+  const patch = { profiles: [profile] };
+  // ★ FX-08：contextMenuEnabled 仅在从未设置过时默认开启，不覆盖用户选择
+  if (data.contextMenuEnabled === undefined) patch.contextMenuEnabled = true;
+  // WIP：保留用户主题，不被迁移覆盖
+  if (typeof data.theme === 'string') patch.theme = data.theme;
+  await chrome.storage.local.set(patch);
+  // ★ FX-08：迁移成功后清理旧 key（fieldConfig / presets / currentConfig）
+  await chrome.storage.local.remove(['fieldConfig', 'presets', 'currentConfig']);
 }
 
 // ══════════════════════════════════════════════
@@ -276,8 +307,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   }
 
   if (msg.action === 'rebuildMenu') {
-    setupContextMenu();
-    sendResponse({ ok: true });
+    // ★ FX-08：等菜单重建完成后再响应，避免并发 removeAll/create 竞争
+    setupContextMenu().then(() => sendResponse({ ok: true })).catch(() => sendResponse({ ok: false }));
     return true;
   }
 
@@ -313,19 +344,40 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
         // ★ 修复竞态：先把待填充数据存入 storage，content.js 加载时主动拉取
         // 这样即使自动填充先触发，content.js 也会先看到 pendingJumpFill 并抑制自动填充
+        // ★ FX-08：jumpFill 单一消费者 = background（tab complete 后统一填充）；
+        //   content 读取 pending 仅用于抑制自动填充，不再自己填充，避免双重填充
+        const initTab = await chrome.tabs.get(tabId).catch(() => null);
+        // ★ P3：popup 先 tabs.create 再发 jumpFill，此时 tab.url 可能仍为 about:blank，
+        //   优先取 pendingUrl 作为 URL 校验基线
+        const initUrl = initTab ? (initTab.pendingUrl || initTab.url || '') : '';
         const pendingKey = `__uffJumpFill_${tabId}`;
         await chrome.storage.local.set({
-          [pendingKey]: { config: msg.config, fieldMap: msg.fieldMap, ts: Date.now() }
+          [pendingKey]: { config: msg.config, fieldMap: msg.fieldMap, url: initUrl, ts: Date.now() }
         });
 
         const MAX = 20000; let done = false;
         const fill = async () => {
           if (done) return; done = true;
           try {
+            // ★ FX-08：填充前校验 URL 的 origin/pathname 与发起时一致，不一致清 pending 并放弃
+            const curTab = await chrome.tabs.get(tabId).catch(() => null);
+            const curUrl = curTab ? curTab.url : '';
+            if (initUrl && (!curUrl || !samePage(initUrl, curUrl))) {
+              chrome.storage.local.remove(pendingKey).catch(() => {});
+              // ★ P3：放弃填充不得静默 —— 明确日志 + 尽力补一次 Toast
+              console.warn('[UFF] jumpFill 放弃：页面地址与发起时不一致', { initUrl, curUrl });
+              chrome.tabs.sendMessage(tabId, {
+                action: 'showToast',
+                msg: '⚠️ 跳转填充已放弃：页面地址与发起时不一致',
+                type: 'warning'
+              }).catch(() => {});
+              return;
+            }
+            // WIP：sendToContent 按需注入，避免重复执行 content.js
             await sendToContent(tabId, { action: 'fillDirect', config: msg.config, fieldMap: msg.fieldMap });
           } catch (_) {}
           // 清理 pending 数据
-          chrome.storage.local.remove(pendingKey);
+          chrome.storage.local.remove(pendingKey).catch(() => {});
         };
 
         // 先检查当前 tab 状态：若已 complete 则直接填充（避免错过 complete 事件）
@@ -358,9 +410,9 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       const pending = data[key];
       if (pending && (Date.now() - pending.ts < 60000)) {
         sendResponse({ config: pending.config, fieldMap: pending.fieldMap });
-        chrome.storage.local.remove(key);
+        chrome.storage.local.remove(key).catch(() => {});
       } else {
-        if (pending) chrome.storage.local.remove(key);
+        if (pending) chrome.storage.local.remove(key).catch(() => {});
         sendResponse({});
       }
     });

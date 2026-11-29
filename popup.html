@@ -10,18 +10,19 @@
    洛 - 愿执一生笔，画汝眉上柳...
 ════════════════════════════════════════════ */
     :root {
+      color-scheme: light;
       /* ── 品牌色 ── */
-      --p:   #6366f1;   /* 主色 indigo */
+      --p:   #4f46e5;   /* 主色 indigo（加深：白字对比 ≥4.5:1，FX-09）*/
       --pl:  #818cf8;   /* 主色浅 */
-      --pd:  #4f46e5;   /* 主色深 */
-      --sec: #8b5cf6;   /* 辅色 violet */
+      --pd:  #4338ca;   /* 主色深 */
+      --sec: #7c3aed;   /* 辅色 violet */
       --acc: #06b6d4;   /* 强调 cyan */
 
       /* ── 状态色 ── */
-      --ok:   #10b981;
-      --okl:  #34d399;
-      --warn: #f59e0b;
-      --err:  #ef4444;
+      --ok:   #047857;  /* 深绿：白字对比 ≥4.5:1 (FX-09) */
+      --okl:  #065f46;
+      --warn: #b45309;  /* 深琥珀：白字对比 ≥4.5:1 (FX-09) */
+      --err:  #dc2626;  /* 深红：白字/白底文字对比 ≥4.5:1 (FX-09) */
 
       /* ── 亮色主题背景 ── */
       --bg0:  #ffffff;        /* 纯白 */
@@ -32,7 +33,7 @@
       /* ── 亮色文字 ── */
       --t0: #1e293b;
       --t1: #475569;
-      --t2: #94a3b8;
+      --t2: #5f6b7a;
 
       /* ── 亮色边框 ── */
       --b0: #e2e8f0;
@@ -54,6 +55,7 @@
 
     /* ── 深色主题 — 深邃蓝调，层次分明 ── */
     [data-theme="dark"] {
+      color-scheme: dark;
       /* 背景三层：最深→次深→抬起层 */
       --bg0:  #0d1117;        /* 最深底色，GitHub dark 风格 */
       --bg1:  #161b22;        /* 次级背景 */
@@ -63,7 +65,7 @@
       /* 文字：高对比白 → 中灰 → 暗灰 */
       --t0: #e6edf3;          /* 主文字：柔白（非纯白，护眼）*/
       --t1: #8b949e;          /* 次文字：中灰 */
-      --t2: #484f58;          /* 弱文字：暗灰 */
+      --t2: #8b949e;          /* 弱文字：中灰（对 --bg2 ≥4.5:1，FX-09）*/
 
       /* 边框：微弱但可见 */
       --b0: #30363d;          /* 主边框 */
@@ -176,7 +178,7 @@
 
     .hsub {
       font-size: 10px;
-      color: rgba(255, 255, 255, .8);
+      color: rgba(255, 255, 255, .92);
       font-style: italic;
     }
 
@@ -347,12 +349,12 @@
     }
 
     .btn-ok {
-      background: var(--ok);
+      background: #047857; /* FX-09: 深绿，白字 ≥4.5:1（亮/暗通用）*/
       color: #fff;
     }
 
     .btn-ok:hover {
-      background: #059669;
+      background: #065f46;
     }
 
     .btn-g {
@@ -457,7 +459,7 @@
 
     select.inp {
       appearance: none;
-      background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6'%3E%3Cpath d='M0 0l5 6 5-6z' fill='%2394a3b8'/%3E%3C/svg%3E");
+      background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6'%3E%3Cpath d='M0 0l5 6 5-6z' fill='%235f6b7a'/%3E%3C/svg%3E");
       background-repeat: no-repeat;
       background-position: right 8px center;
       padding-right: 24px;
@@ -595,7 +597,7 @@
     }
 
     .pcard.is-def .ptag {
-      background: rgba(255, 255, 255, .22);
+      background: rgba(0, 0, 0, .25);
       color: rgba(255, 255, 255, .95);
     }
 
@@ -606,7 +608,7 @@
     }
 
     .pcard.is-def .ptag.profile-tag {
-      background: rgba(255, 255, 255, .3);
+      background: rgba(0, 0, 0, .3);
       color: #fff;
     }
 
@@ -614,7 +616,7 @@
       font-size: 10px;
       font-weight: 700;
       padding: 1px 7px;
-      background: rgba(255, 255, 255, .28);
+      background: rgba(0, 0, 0, .25);
       color: #fff;
       border-radius: var(--rf);
       flex-shrink: 0;
@@ -657,12 +659,12 @@
     }
 
     .pact.jump {
-      background: var(--ok);
+      background: #047857; /* FX-09: 深绿，白字 ≥4.5:1（亮/暗通用）*/
       color: #fff;
     }
 
     .pact.jump:hover {
-      background: #059669;
+      background: #065f46;
     }
 
     .pcard.is-def .pact {
@@ -670,7 +672,7 @@
     }
 
     .pcard.is-def .pact:hover {
-      background: rgba(255, 255, 255, .18);
+      background: rgba(0, 0, 0, .18);
       color: #fff;
     }
 
@@ -963,8 +965,17 @@
     .fshared:hover,
     .fshared:focus {
       border-color: var(--p);
-      background: #fff;
+      background: var(--bg2);
       outline: none;
+    }
+
+    /* FX-09: 暗色下明确底色，避免白底近白字 */
+    [data-theme="dark"] .fshared,
+    [data-theme="dark"] .fshared:hover,
+    [data-theme="dark"] .fshared:focus {
+      background: var(--bg2);
+      border-color: var(--b0);
+      color: var(--t0);
     }
 
     .fshared[data-has-value="true"] {
@@ -1616,7 +1627,7 @@
 
     .ah-sub {
       font-size: 10px;
-      color: rgba(255, 255, 255, .8);
+      color: rgba(255, 255, 255, .92);
       font-style: italic;
       margin-top: 2px;
     }
@@ -1711,7 +1722,7 @@
     }
 
     .toast.error {
-      background: linear-gradient(135deg, var(--err), #f87171);
+      background: linear-gradient(135deg, #dc2626, #b91c1c); /* FX-09: 深红，白字 ≥4.5:1（亮/暗通用）*/
     }
 
     .toast.info {
@@ -1719,7 +1730,7 @@
     }
 
     .toast.warning {
-      background: linear-gradient(135deg, var(--warn), #fbbf24);
+      background: linear-gradient(135deg, #b45309, #92400e); /* FX-09: 深琥珀，白字 ≥4.5:1（亮/暗通用）*/
     }
   </style>
   <style>
@@ -1835,7 +1846,7 @@
   .af-btn-indicator {
     display:inline-flex; align-items:center; justify-content:center;
     width:14px; height:14px; border-radius:50%;
-    background:var(--ok); color:#fff; font-size:9px; font-weight:700;
+    background:#047857; color:#fff; font-size:9px; font-weight:700;
     margin-left:3px; vertical-align:middle;
   }
   
@@ -1912,8 +1923,8 @@
 
   /* ════ Pcard header fill btn text always visible ════ */
   .pcard.is-def .pact { color: rgba(255,255,255,.9); }
-  .pcard.is-def .pact.fill { background: rgba(255,255,255,.22); color: #fff; font-weight:700; }
-  .pcard.is-def .pact.fill:hover { background: rgba(255,255,255,.38); }
+  .pcard.is-def .pact.fill { background: rgba(0,0,0,.25); color: #fff; font-weight:700; }
+  .pcard.is-def .pact.fill:hover { background: rgba(0,0,0,.4); }
 
   /* ════ af-rules-body disabled state ════ */
   .af-rules-body.disabled { opacity: .42; pointer-events: none; transition: opacity .2s; }
@@ -2253,7 +2264,7 @@
     background:var(--bg0); color:var(--t0);
     flex-shrink:0;
     appearance:none;
-    background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='8' height='5'%3E%3Cpath d='M0 0l4 5 4-5z' fill='%2394a3b8'/%3E%3C/svg%3E");
+    background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='8' height='5'%3E%3Cpath d='M0 0l4 5 4-5z' fill='%235f6b7a'/%3E%3C/svg%3E");
     background-repeat:no-repeat;
     background-position:right 4px center;
   }
@@ -2396,7 +2407,7 @@
   .af-btn-indicator {
     display:inline-flex; align-items:center; justify-content:center;
     width:14px; height:14px; border-radius:50%;
-    background:var(--ok); color:#fff; font-size:9px; font-weight:700;
+    background:#047857; color:#fff; font-size:9px; font-weight:700;
     margin-left:3px; vertical-align:middle;
   }
 
@@ -2495,8 +2506,20 @@
     }
     [data-theme="dark"] select {
       background: var(--bg2);
+      background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6'%3E%3Cpath d='M0 0l5 6 5-6z' fill='%238b949e'/%3E%3C/svg%3E"); /* FX-09: 修复简写重置导致暗色箭头丢失 */
       border-color: var(--b0);
       color: var(--t0);
+    }
+    /*
+     * FX-09: [data-theme="dark"] .inp 的 background 简写（0,2,0）会把 background-image
+     * 重置为 none，而 [data-theme="dark"] select（0,1,1）无法覆盖。
+     * 此处用 select.inp（0,2,1）恢复暗色箭头，覆盖 #new-ftype、.ctype-e.inp、.dv-sel.inp。
+     * 定位/重复方式与亮色 select.inp 规则保持一致。
+     */
+    [data-theme="dark"] select.inp {
+      background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6'%3E%3Cpath d='M0 0l5 6 5-6z' fill='%238b949e'/%3E%3C/svg%3E");
+      background-repeat: no-repeat;
+      background-position: right 8px center;
     }
     [data-theme="dark"] .afc-section,
     [data-theme="dark"] .afc-card {
@@ -2541,6 +2564,70 @@
     }
     [data-theme="dark"] .toast {
       box-shadow: 0 4px 20px rgba(0,0,0,.6);
+    }
+    /* ── FX-09: 深色主题下白字底色对比度 ≥4.5:1 ── */
+    [data-theme="dark"] .btn.has-changes {
+      background: #b45309 !important;
+    }
+    [data-theme="dark"] .toast.success {
+      background: linear-gradient(135deg, #047857, #065f46);
+    }
+    [data-theme="dark"] .toast.info {
+      background: linear-gradient(135deg, #4f46e5, #7c3aed);
+    }
+    [data-theme="dark"] .pcard.is-def .pcard-hd {
+      background: linear-gradient(135deg, #4f46e5, #7c3aed);
+    }
+    [data-theme="dark"] .pcard.is-def .pcard-hd:hover {
+      background: linear-gradient(135deg, #4338ca, #7c3aed);
+    }
+    [data-theme="dark"] .about-hero {
+      background: linear-gradient(135deg, #4f46e5, #7c3aed);
+    }
+    /* ── FX-09 续: 暗色下其余靛底白字控件（暗色 var(--p) #7c7ff5 白字 3.38）── */
+    [data-theme="dark"] .btn-p {
+      background: #4f46e5;
+    }
+    [data-theme="dark"] .btn-p:hover {
+      background: #4338ca;
+    }
+    [data-theme="dark"] .pact.fill {
+      background: #4f46e5;
+    }
+    [data-theme="dark"] .pact.fill:hover {
+      background: #4338ca;
+    }
+    [data-theme="dark"] .afc-add-rule-btn {
+      background: #4f46e5;
+    }
+    [data-theme="dark"] .afc-add-rule-btn:hover {
+      background: #4338ca;
+    }
+    [data-theme="dark"] .chip.active {
+      background: #4f46e5;
+    }
+    [data-theme="dark"] .profile-badge {
+      background: #4f46e5;
+    }
+    [data-theme="dark"] .step-num {
+      background: #4f46e5;
+    }
+    [data-theme="dark"] .flow-ico {
+      background: linear-gradient(135deg, #4f46e5, #7c3aed);
+    }
+    [data-theme="dark"] .ppicker-item.selected .ppicker-check {
+      background: #4f46e5;
+      border-color: #4f46e5;
+    }
+    [data-theme="dark"] .afc-rule-checkbox input:checked + .afc-checkbox-box {
+      background: #4f46e5;
+      border-color: #4f46e5;
+    }
+    [data-theme="dark"] .btn-err:hover {
+      background: #dc2626; /* 暗色 var(--err) #f85149 白字 3.40 */
+    }
+    [data-theme="dark"] .afc-rule-select {
+      background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='8' height='5'%3E%3Cpath d='M0 0l4 5 4-5z' fill='%238b949e'/%3E%3C/svg%3E");
     }
 
     /* ══ FLOWS ══════════════════════════════════ */
@@ -2632,7 +2719,7 @@
     .flow-meta-row { display:flex; gap:6px; margin-bottom:9px; }
     .flow-acts-bar { display:flex; gap:5px; flex-wrap:wrap; }
     .flow-run-btn {
-      background: linear-gradient(135deg,var(--ok),var(--okl));
+      background: linear-gradient(135deg,#047857,#065f46); /* FX-09: 深绿渐变，白字 ≥4.5:1（亮/暗通用）*/
       color:#fff; border:none; border-radius:var(--rsm);
       padding:6px 14px; font-size:12px; font-weight:700;
       cursor:pointer; display:flex; align-items:center; gap:5px;
