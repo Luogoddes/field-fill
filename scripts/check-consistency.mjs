@@ -23,17 +23,17 @@ const err = (msg) => errors.push(msg);
 const warn = (msg) => warnings.push(msg);
 
 const read = (rel) => readFileSync(join(ROOT, rel), 'utf8');
-const mustRead = (rel) => {
-  try { return read(rel); } catch { err(`文件不存在: ${rel}`); return null; }
+const mustRead = (rel, no) => {
+  try { return read(rel); } catch { err(`[${no}] 文件不存在: ${rel}`); return null; }
 };
 
 /* ---------- 1. manifest 文件引用检查 ---------- */
 
-const manifestRaw = mustRead('manifest.json');
+const manifestRaw = mustRead('manifest.json', 1);
 let manifest = null;
 if (manifestRaw !== null) {
   try { manifest = JSON.parse(manifestRaw); }
-  catch (e) { err(`manifest.json 解析失败: ${e.message}`); }
+  catch (e) { err(`[1] manifest.json 解析失败: ${e.message}`); }
 }
 
 if (manifest) {
@@ -48,14 +48,14 @@ if (manifest) {
   if (manifest.action?.default_popup) refs.push(manifest.action.default_popup);
 
   for (const ref of refs) {
-    if (!existsSync(join(ROOT, ref))) err(`manifest.json 引用的文件不存在: ${ref}`);
+    if (!existsSync(join(ROOT, ref))) err(`[1] manifest.json 引用的文件不存在: ${ref}`);
   }
-  if (!manifest.version) err('manifest.json 缺少 version 字段');
+  if (!manifest.version) err('[1] manifest.json 缺少 version 字段');
 }
 
 /* ---------- 2. README 版本一致性 ---------- */
 
-const readme = mustRead('README.md');
+const readme = mustRead('README.md', 2);
 if (readme !== null && manifest?.version) {
   const ver = manifest.version;
 
@@ -66,7 +66,7 @@ if (readme !== null && manifest?.version) {
     for (const m of line.matchAll(/\d+\.\d+\.\d+/g)) badgeVers.add(m[0]);
   }
   for (const v of badgeVers) {
-    if (v !== ver) err(`README 徽章版本 ${v} 与 manifest.json 版本 ${ver} 不一致`);
+    if (v !== ver) err(`[2] README 徽章版本 ${v} 与 manifest.json 版本 ${ver} 不一致`);
   }
   if (badgeVers.size === 0) warn('README 未找到版本徽章，无法校验版本号');
 
@@ -77,25 +77,25 @@ if (readme !== null && manifest?.version) {
   } else if (changelogVers[0] !== ver) {
     warn(`README 最新 changelog 为 v${changelogVers[0]}，manifest.json 版本为 ${ver}`);
   }
-  if (!readme.includes(ver)) err(`manifest.json 版本 ${ver} 未在 README 中出现`);
+  if (!readme.includes(ver)) err(`[2] manifest.json 版本 ${ver} 未在 README 中出现`);
 }
 
 /* ---------- 3. popup.html 重复 id ---------- */
 
-const popupHtml = mustRead('popup.html');
+const popupHtml = mustRead('popup.html', 3);
 const htmlIds = new Map(); // id -> 出现次数
 if (popupHtml !== null) {
   for (const m of popupHtml.matchAll(/\bid="([^"]+)"/g)) {
     htmlIds.set(m[1], (htmlIds.get(m[1]) ?? 0) + 1);
   }
   for (const [id, n] of htmlIds) {
-    if (n > 1) err(`popup.html 存在重复 id "${id}"（出现 ${n} 次）`);
+    if (n > 1) err(`[3] popup.html 存在重复 id "${id}"（出现 ${n} 次）`);
   }
 }
 
 /* ---------- 4. popup.js id 引用可解析 ---------- */
 
-const popupJs = mustRead('popup.js');
+const popupJs = mustRead('popup.js', 4);
 if (popupJs !== null && popupHtml !== null) {
   // JS 模板字符串中动态生成的 id（id="..." / id='...'）视为有效，
   // 以排除"先动态创建、后 getElementById"的场景（如 chip-new-btn、af-*）
@@ -119,7 +119,7 @@ if (popupJs !== null && popupHtml !== null) {
 
   for (const [id, lineNo] of refs) {
     if (!validIds.has(id)) {
-      err(`popup.js:${lineNo} 引用的 id "#${id}" 在 popup.html 及 popup.js 动态模板中均不存在`);
+      err(`[4] popup.js:${lineNo} 引用的 id "#${id}" 在 popup.html 及 popup.js 动态模板中均不存在`);
     }
   }
 }
@@ -130,15 +130,15 @@ const check = (ok, label) => console.log(`${ok ? '✔' : '✘'} ${label}`);
 
 console.log('=== 字段填充 · 一致性检查 ===\n');
 
-check(errors.length === 0 || !errors.some((e) => e.includes('manifest.json 引用')), '[1] manifest.json 文件引用');
+check(!errors.some((e) => e.startsWith('[1]')), '[1] manifest.json 文件引用');
 console.log(`    manifest version: ${manifest?.version ?? '(解析失败)'}`);
 
-check(!(readme !== null && manifest?.version && errors.some((e) => e.includes('README'))),
+check(!errors.some((e) => e.startsWith('[2]')),
   `[2] README.md 版本一致性（manifest=${manifest?.version ?? '?'}）`);
 
-check(!(errors.some((e) => e.includes('重复 id'))), `[3] popup.html id 唯一性（共 ${htmlIds.size} 个 id）`);
+check(!errors.some((e) => e.startsWith('[3]')), `[3] popup.html id 唯一性（共 ${htmlIds.size} 个 id）`);
 
-check(!(errors.some((e) => e.includes('popup.js:'))), '[4] popup.js id 引用可解析');
+check(!errors.some((e) => e.startsWith('[4]')), '[4] popup.js id 引用可解析');
 
 if (warnings.length) {
   console.log('\n--- 警告 ---');
