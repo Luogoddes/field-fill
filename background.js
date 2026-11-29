@@ -59,10 +59,13 @@ function resolveSharedValues(config, sharedValues) {
 // ══════════════════════════════════════════════
 
 // 判断两次 URL 的 origin 与 pathname 是否一致（jumpFill 防跳页误填，FX-08）
+// pathname 归一化尾部斜杠（/form 与 /form/ 视为同页，避免服务端跳转误放弃）
 function samePage(urlA, urlB) {
   try {
     const a = new URL(urlA), b = new URL(urlB);
-    return a.origin === b.origin && a.pathname === b.pathname;
+    const pa = a.pathname.replace(/\/+$/, '') || '/';
+    const pb = b.pathname.replace(/\/+$/, '') || '/';
+    return a.origin === b.origin && pa === pb;
   } catch (_) { return false; }
 }
 

@@ -1303,6 +1303,14 @@
             var cr = window.__uff.setCustomSelectValue(el, val);
             if (cr === true || cr === 'pending') s++; else f++;
           } else { f++; }
+        } else if (def.type === 'checkbox' || def.type === 'radio') {
+          // ★ FX-05：自动填充同样按控件类型处理 checkbox/radio（原生 setter + click/change + 回读校验）
+          var wantChecked = !/^(false|0|off|no|unchecked|)$/i.test(String(val).trim());
+          var chkSetter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'checked');
+          if (chkSetter && chkSetter.set) chkSetter.set.call(el, wantChecked); else el.checked = wantChecked;
+          el.dispatchEvent(new Event('click',  { bubbles: true }));
+          el.dispatchEvent(new Event('change', { bubbles: true }));
+          if (el.checked === wantChecked) s++; else f++;
         } else {
           var proto  = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
           var setter = Object.getOwnPropertyDescriptor(proto, 'value');
