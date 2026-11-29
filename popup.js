@@ -35,10 +35,14 @@ let pickerTarget    = null;      // { inputEl, onPick? } 通用拾取目标
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 
 function esc(s) {
-  if (!s) return '';
+  if (s == null) return '';
   const d = document.createElement('div');
   d.textContent = String(s);
   return d.innerHTML;
+}
+// 属性值转义：esc 不处理引号，需额外转义 " 与 '
+function escAttr(s) {
+  return esc(s).replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 }
 function escRe(s) { return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); }
 
@@ -377,7 +381,7 @@ function renderPresets() {
 
   return `
       <div class="pcard ${isGlobalDef ? 'is-def' : ''}"
-           data-pid="${p.id}" data-profileid="${profile.id}">
+           data-pid="${escAttr(p.id)}" data-profileid="${escAttr(profile.id)}">
         <div class="pcard-hd">
           <div class="pcard-info">
             <div class="pcard-ico">${isGlobalDef ? '⭐' : '📋'}</div>
@@ -388,12 +392,12 @@ function renderPresets() {
             ${isGlobalDef ? '<span class="pcard-badge">全局默认</span>' : ''}
           </div>
           <div class="pcard-acts">
-            ${jumpFillEnabled ? `<button class="pact jump" data-pid="${p.id}" data-profileid="${profile.id}" title="跳转并填充">🔗 跳转</button>` : ''}
-            <button class="pact fill" data-pid="${p.id}" data-profileid="${profile.id}">✨ 填充</button>
-            <button class="pact toggle" data-pid="${p.id}" data-profileid="${profile.id}">▼</button>
+            ${jumpFillEnabled ? `<button class="pact jump" data-pid="${escAttr(p.id)}" data-profileid="${escAttr(profile.id)}" title="跳转并填充">🔗 跳转</button>` : ''}
+            <button class="pact fill" data-pid="${escAttr(p.id)}" data-profileid="${escAttr(profile.id)}">✨ 填充</button>
+            <button class="pact toggle" data-pid="${escAttr(p.id)}" data-profileid="${escAttr(profile.id)}">▼</button>
           </div>
         </div>
-        <div class="pdetail" id="pd-${p.id}"></div>
+        <div class="pdetail" id="pd-${escAttr(p.id)}"></div>
       </div>`;
   }).join('');
 
@@ -550,23 +554,33 @@ function _parseTextIntoInputs(text, panel, profile) {
   (profile.fields || []).forEach(f => {
     const inp = panel.querySelector(`.dfi[data-fid="${f.id}"]`);
     const cb  = panel.querySelector(`.sf-use-shared[data-fid="${f.id}"]`);
-    if (inp && data[f.id] !== undefined) {
-      const isSharedRef = getSharedRef(data[f.id]);
-      if (cb) {
-        cb.checked = !!isSharedRef;
-        if (isSharedRef) {
-          inp.classList.add('dfi-shared');
-          inp.setAttribute('readonly', '');
-          inp.closest('.dfield')?.classList.add('dfield-shared');
-        } else {
-          inp.classList.remove('dfi-shared');
-          inp.removeAttribute('readonly');
-          inp.closest('.dfield')?.classList.remove('dfield-shared');
-        }
+    if (!inp) return;
+    // 文本视图中已删除的字段 → 清空输入框及共享状态，避免切回编辑视图后保存时复活
+    if (data[f.id] === undefined) {
+      inp.value = '';
+      if (cb?.checked) {
+        cb.checked = false;
+        inp.classList.remove('dfi-shared');
+        inp.removeAttribute('readonly');
+        inp.closest('.dfield')?.classList.remove('dfield-shared');
       }
-      // Resolve shared refs so the edit input shows the actual value
-      inp.value = resolveSharedValue(data[f.id], sharedValues);
+      return;
     }
+    const isSharedRef = getSharedRef(data[f.id]);
+    if (cb) {
+      cb.checked = !!isSharedRef;
+      if (isSharedRef) {
+        inp.classList.add('dfi-shared');
+        inp.setAttribute('readonly', '');
+        inp.closest('.dfield')?.classList.add('dfield-shared');
+      } else {
+        inp.classList.remove('dfi-shared');
+        inp.removeAttribute('readonly');
+        inp.closest('.dfield')?.classList.remove('dfield-shared');
+      }
+    }
+    // Resolve shared refs so the edit input shows the actual value
+    inp.value = resolveSharedValue(data[f.id], sharedValues);
   });
 }
 
@@ -610,9 +624,9 @@ function openPresetFieldPicker(profile) {
       list.innerHTML = items.map(f => {
         const selected = isSelected(f);
         return `
-        <div class="ppicker-item ${selected ? 'selected' : ''}" data-fid="${f.id}">
+        <div class="ppicker-item ${selected ? 'selected' : ''}" data-fid="${escAttr(f.id)}">
           <div class="ppicker-check">${selected ? '✓' : ''}</div>
-          <span class="ftype ${f.type}">${f.type === 'textarea' ? 'ta' : f.type}</span>
+          <span class="ftype ${escAttr(f.type)}">${f.type === 'textarea' ? 'ta' : f.type}</span>
           <span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(f.name)}</span>
           <small style="color:var(--t2);font-size:10px;max-width:110px;overflow:hidden;text-overflow:ellipsis;">${esc(f.selector)}</small>
         </div>
@@ -702,10 +716,10 @@ function renderProfileChips() {
   if (!chips) return;
 
   chips.innerHTML = profiles.map(p => `
-    <div class="chip ${p.id === activeProfileId ? 'active' : ''}" data-pid="${p.id}">
+    <div class="chip ${p.id === activeProfileId ? 'active' : ''}" data-pid="${escAttr(p.id)}">
       <span class="chip-label">${esc(p.name)}</span>
       ${p.isActive ? '<span style="font-size:9px;opacity:.75;margin-left:2px;">●</span>' : ''}
-      <button class="chip-m" data-pid="${p.id}" title="更多操作">⋮</button>
+      <button class="chip-m" data-pid="${escAttr(p.id)}" title="更多操作">⋮</button>
     </div>
   `).join('') + `<button class="chip-new" id="chip-new-btn">＋ 新建</button>`;
 
@@ -806,19 +820,19 @@ function renderFields() {
   list.innerHTML = fields.map((f, i) => {
     const sv = sharedValues[f.id] || '';
     return `
-    <div class="fitem" draggable="true" data-idx="${i}" data-fid="${f.id}">
-      <input type="checkbox" class="batch-cb" data-fid="${f.id}">
+    <div class="fitem" draggable="true" data-idx="${i}" data-fid="${escAttr(f.id)}">
+      <input type="checkbox" class="batch-cb" data-fid="${escAttr(f.id)}">
       <span class="drag-h" title="拖拽排序">⠿</span>
-      <span class="ftype ${f.type}">${f.type === 'textarea' ? 'ta' : f.type}</span>
+      <span class="ftype ${escAttr(f.type)}">${f.type === 'textarea' ? 'ta' : f.type}</span>
       <div class="finfo">
-        <input class="fname-e" value="${esc(f.name)}" data-fid="${f.id}" title="点击修改字段名">
-        <div class="fsel" title="${esc(f.selector)}">${esc(f.selector)}</div>
+        <input class="fname-e" value="${escAttr(f.name)}" data-fid="${escAttr(f.id)}" title="点击修改字段名">
+        <div class="fsel" title="${escAttr(f.selector)}">${esc(f.selector)}</div>
       </div>
-      <input class="fshared" value="${esc(sv)}" data-fid="${f.id}" data-has-value="${sv ? 'true' : 'false'}" title="统一值（空表示不共享）" placeholder="统一值">
+      <input class="fshared" value="${escAttr(sv)}" data-fid="${escAttr(f.id)}" data-has-value="${sv ? 'true' : 'false'}" title="统一值（空表示不共享）" placeholder="统一值">
       <label class="fw-toggle" title="独占一行">
-        <input type="checkbox" data-fid="${f.id}" ${f.fullWidth ? 'checked' : ''}> 独行
+        <input type="checkbox" data-fid="${escAttr(f.id)}" ${f.fullWidth ? 'checked' : ''}> 独行
       </label>
-      <button class="bico d" data-fid="${f.id}" title="删除">✕</button>
+      <button class="bico d" data-fid="${escAttr(f.id)}" title="删除">✕</button>
     </div>
   `}).join('');
 
@@ -907,14 +921,14 @@ async function renderCandidates() {
   `;
 
   list.innerHTML = candidates.map(c => `
-    <div class="fitem" data-cid="${esc(c.candidateId)}">
-      <span class="ftype ${c.type || 'text'}">${(c.type || 'text') === 'textarea' ? 'ta' : (c.type || 'text')}</span>
+    <div class="fitem" data-cid="${escAttr(c.candidateId)}">
+      <span class="ftype ${escAttr(c.type || 'text')}">${(c.type || 'text') === 'textarea' ? 'ta' : (c.type || 'text')}</span>
       <div class="finfo" style="flex:1;min-width:0;display:flex;flex-direction:column;gap:4px;">
-        <input class="cname-e inp" value="${esc(c.name || c.label || '')}" data-cid="${esc(c.candidateId)}" placeholder="字段名称" style="font-weight:600;">
-        <input class="csel-e inp" value="${esc(c.selector)}" data-cid="${esc(c.candidateId)}" placeholder="CSS 或 xpath:..." style="color:var(--t1);font-size:11px;padding:4px 6px;">
+        <input class="cname-e inp" value="${escAttr(c.name || c.label || '')}" data-cid="${escAttr(c.candidateId)}" placeholder="字段名称" style="font-weight:600;">
+        <input class="csel-e inp" value="${escAttr(c.selector)}" data-cid="${escAttr(c.candidateId)}" placeholder="CSS 或 xpath:..." style="color:var(--t1);font-size:11px;padding:4px 6px;">
       </div>
-      <select class="ctype-e inp" data-cid="${esc(c.candidateId)}" style="width:70px;flex-shrink:0;">${typeOptions(c.type || 'text')}</select>
-      <button class="bico d" data-cid="${esc(c.candidateId)}" title="删除">✕</button>
+      <select class="ctype-e inp" data-cid="${escAttr(c.candidateId)}" style="width:70px;flex-shrink:0;">${typeOptions(c.type || 'text')}</select>
+      <button class="bico d" data-cid="${escAttr(c.candidateId)}" title="删除">✕</button>
     </div>
   `).join('');
 
@@ -1051,7 +1065,10 @@ async function editSharedValuesAsText() {
   const nameMap = new Map(fields.map(f => [f.name.trim(), f.id]));
   let updated = 0;
   text.split('\n').forEach(line => {
-    const idx = line.indexOf('：');
+    // 同时支持半角 : 与全角 ：，取最先出现的分隔符
+    const iFull = line.indexOf('：');
+    const iHalf = line.indexOf(':');
+    const idx = iFull === -1 ? iHalf : (iHalf === -1 ? iFull : Math.min(iFull, iHalf));
     if (idx === -1) return;
     const name = line.slice(0, idx).trim();
     const value = line.slice(idx + 1).trim();
@@ -1263,15 +1280,18 @@ function renderExtractResult(fields) {
       <input type="checkbox" data-idx="${i}" checked>
       <span class="er-lbl">${esc(f.label)}</span>
       <span class="er-type">${f.type}</span>
-      <span class="er-sel" title="${esc(f.selector)}">${esc(f.selector.slice(0,32))}${f.selector.length>32?'…':''}</span>
+      <span class="er-sel" title="${escAttr(f.selector)}">${esc(f.selector.slice(0,32))}${f.selector.length>32?'…':''}</span>
     </label>`).join('');
   listEl._fields = fields;
   wrap.classList.add('show');
   let allChk = true;
-  document.getElementById('er-selall').onclick = () => {
+  const selAllBtn = document.getElementById('er-selall');
+  // 初始状态全部勾选，按钮文案需同步为「取消全选」
+  if (selAllBtn) selAllBtn.textContent = '取消全选';
+  selAllBtn.onclick = () => {
     allChk = !allChk;
     listEl.querySelectorAll('input[type=checkbox]').forEach(cb => cb.checked = allChk);
-    document.getElementById('er-selall').textContent = allChk ? '取消全选' : '全选';
+    selAllBtn.textContent = allChk ? '取消全选' : '全选';
   };
 }
 
@@ -1331,7 +1351,7 @@ async function onParse() {
   if (tied.length > 1) {
     const sec=document.getElementById('ppick-sec'), lst=document.getElementById('ppick-list');
     sec.style.display='block';
-    lst.innerHTML = tied.map(m=>`<div class="ppick-item" data-pid="${m.profile.id}"><span style="font-size:12px;font-weight:600;">${esc(m.profile.name)}</span><span class="ppick-cnt">匹配 ${m.count} 个字段</span></div>`).join('');
+    lst.innerHTML = tied.map(m=>`<div class="ppick-item" data-pid="${escAttr(m.profile.id)}"><span style="font-size:12px;font-weight:600;">${esc(m.profile.name)}</span><span class="ppick-cnt">匹配 ${m.count} 个字段</span></div>`).join('');
     lst.querySelectorAll('.ppick-item').forEach(item=>{
       item.addEventListener('click',()=>{const match=tied.find(m=>m.profile.id===item.dataset.pid);if(match){sec.style.display='none';applyParseResult(match.profile,match.data);}});
     });
@@ -1594,7 +1614,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       const rem = remote.version.split('.').map(Number);
       const newer = rem[0] > cur[0] || (rem[0]===cur[0] && rem[1] > cur[1]) || (rem[0]===cur[0] && rem[1]===cur[1] && rem[2] > cur[2]);
       if (newer) {
-        resultEl.innerHTML = `🎉 发现新版本 <strong>${remote.version}</strong>！${remote.version_name ? remote.version_name + ' ' : ''}<a href="${remote.github_url || 'https://github.com/Luogoddes/field-fill/archive/refs/heads/main.zip'}" target="_blank" style="color:var(--p);">点击下载</a>`;
+        resultEl.innerHTML = `🎉 发现新版本 <strong>${esc(remote.version)}</strong>！${remote.version_name ? esc(remote.version_name) + ' ' : ''}<a href="${escAttr(remote.github_url || 'https://github.com/Luogoddes/field-fill/archive/refs/heads/main.zip')}" target="_blank" style="color:var(--p);">点击下载</a>`;
         resultEl.style.color = 'var(--ok)';
       } else {
         resultEl.textContent = `✅ 当前已是最新版本 (${manifest.version})`;
@@ -1732,7 +1752,7 @@ function buildAutoFillHTML(preset) {
 
   const rulesHTML = rules.map((rule, idx) => {
     const opts = Object.entries(modeMap).map(([v, l]) =>
-      `<option value="${v}"${rule.mode===v?' selected':''}>${l}</option>`).join('');
+      `<option value="${escAttr(v)}"${rule.mode===v?' selected':''}>${l}</option>`).join('');
     const isActive = rule.active !== false;
     return `<div class="afc-rule-item${isActive?'':' disabled'}" data-ridx="${idx}">
       <label class="afc-rule-checkbox">
@@ -1740,9 +1760,9 @@ function buildAutoFillHTML(preset) {
         <div class="afc-checkbox-box"></div>
       </label>
       <select class="afc-rule-select">${opts}</select>
-      <input class="afc-rule-url" type="text" value="${esc(rule.url||'')}" placeholder="URL 关键词、完整地址或正则表达式">
+      <input class="afc-rule-url" type="text" value="${escAttr(rule.url||'')}" placeholder="URL 关键词、完整地址或正则表达式">
       <div class="afc-rule-delay">
-        <input type="number" value="${rule.delay??delay}" min="0" max="9999" step="100">
+        <input type="number" value="${escAttr(rule.delay ?? delay)}" min="0" max="9999" step="100">
         <span>ms</span>
       </div>
       <button class="afc-rule-delete">✕</button>
@@ -1781,7 +1801,7 @@ function buildAutoFillHTML(preset) {
               <span class="afc-setting-hint">页面加载后延迟填充</span>
             </div>
             <div class="afc-setting-value">
-              <input id="af-global-delay" type="number" class="afc-number-input" value="${delay}" min="0" max="9999" step="100">
+              <input id="af-global-delay" type="number" class="afc-number-input" value="${escAttr(delay)}" min="0" max="9999" step="100">
               <span class="afc-unit">ms</span>
             </div>
           </div>
@@ -1814,7 +1834,7 @@ function buildAutoFillHTML(preset) {
           </div>
           <div class="afc-setting-item">
             <input id="af-jump-url" type="text" class="afc-url-input" 
-                   value="${esc(jumpFillUrl)}" placeholder="https://example.com/form">
+                   value="${escAttr(jumpFillUrl)}" placeholder="https://example.com/form">
           </div>
         </div>
         
@@ -1876,7 +1896,7 @@ function bindAutoFillEvents(panel, preset) {
 
   function makeOpts(sel) {
     return ['contains','exact','prefix','suffix','regex'].map(v =>
-      `<option value="${v}"${v===sel?' selected':''}>${{contains:'包含',exact:'精确',prefix:'前缀',suffix:'后缀',regex:'正则'}[v]}</option>`
+      `<option value="${escAttr(v)}"${v===sel?' selected':''}>${{contains:'包含',exact:'精确',prefix:'前缀',suffix:'后缀',regex:'正则'}[v]}</option>`
     ).join('');
   }
 
@@ -1894,9 +1914,9 @@ function bindAutoFillEvents(panel, preset) {
         <div class="afc-checkbox-box"></div>
       </label>
       <select class="afc-rule-select">${makeOpts(rule?.mode||'contains')}</select>
-      <input class="afc-rule-url" type="text" value="${esc(rule?.url||'')}" placeholder="URL 关键词、完整地址或正则表达式">
+      <input class="afc-rule-url" type="text" value="${escAttr(rule?.url||'')}" placeholder="URL 关键词、完整地址或正则表达式">
       <div class="afc-rule-delay">
-        <input type="number" value="${rule?.delay||gDelay}" min="0" max="9999" step="100">
+        <input type="number" value="${escAttr(rule?.delay ?? gDelay)}" min="0" max="9999" step="100">
         <span>ms</span>
       </div>
       <button class="afc-rule-delete">✕</button>`;
@@ -1949,14 +1969,14 @@ window.buildDetailHTML = function(preset, profile) {
 
     const sharedToggle = `
       <label class="sf-toggle" title="使用已配置字段中设置的统一值">
-        <input type="checkbox" class="sf-use-shared" data-fid="${f.id}" ${isShared ? 'checked' : ''}>
+        <input type="checkbox" class="sf-use-shared" data-fid="${escAttr(f.id)}" ${isShared ? 'checked' : ''}>
         使用共享
       </label>`;
 
     let dynCtrl = '';
     if (!isFull && !isShared) {
       if (isDate) {
-        dynCtrl = `<select class="dv-sel inp" data-fid="${f.id}" style="width:auto;font-size:12px;">
+        dynCtrl = `<select class="dv-sel inp" data-fid="${escAttr(f.id)}" style="width:auto;font-size:12px;">
           <option value="">选择日期</option>
           <option value="{{date}}">今天</option>
           <option value="{{date+1}}">明天</option>
@@ -1965,7 +1985,7 @@ window.buildDetailHTML = function(preset, profile) {
           <option value="{{date+21}}">21天后</option>
         </select>`;
       } else if (isTime) {
-        dynCtrl = `<button class="btn btn-g btn-sm dv-btn" data-fid="${f.id}" data-template="{{time}}">当前时间</button>`;
+        dynCtrl = `<button class="btn btn-g btn-sm dv-btn" data-fid="${escAttr(f.id)}" data-template="{{time}}">当前时间</button>`;
       }
     }
 
@@ -1976,21 +1996,21 @@ window.buildDetailHTML = function(preset, profile) {
       </div>`;
 
     const inp = isFull
-      ? `<textarea class="dfi dfi-inp ${isShared?'dfi-shared':''}" data-fid="${f.id}" data-orig="${esc(origVal)}" rows="2" ${isShared?'readonly':''}>${esc(val)}</textarea>`
+      ? `<textarea class="dfi dfi-inp ${isShared?'dfi-shared':''}" data-fid="${escAttr(f.id)}" data-orig="${escAttr(origVal)}" rows="2" ${isShared?'readonly':''}>${esc(val)}</textarea>`
       : `<div style="display:flex;gap:5px;align-items:center;">
-          <input class="dfi dfi-inp ${isShared?'dfi-shared':''}" type="text" data-fid="${f.id}" data-orig="${esc(origVal)}" value="${esc(val)}" style="flex:1;" ${isShared?'readonly':''}>
+          <input class="dfi dfi-inp ${isShared?'dfi-shared':''}" type="text" data-fid="${escAttr(f.id)}" data-orig="${escAttr(origVal)}" value="${escAttr(val)}" style="flex:1;" ${isShared?'readonly':''}>
           ${dynCtrl}
          </div>`;
     return `
-      <div class="dfield ${isFull?'full':''} ${isShared?'dfield-shared':''}" data-fid="${f.id}">
-        <button class="bico d remove-field" data-fid="${f.id}" title="从预设中移除">✕</button>
+      <div class="dfield ${isFull?'full':''} ${isShared?'dfield-shared':''}" data-fid="${escAttr(f.id)}">
+        <button class="bico d remove-field" data-fid="${escAttr(f.id)}" title="从预设中移除">✕</button>
         ${labelRow}${inp}
       </div>`;
   }).join('');
 
   // 可选字段区域（可点击添加）
   const availableHTML = availableFields.map(f => `
-    <div class="dfield available" data-fid="${f.id}" title="点击添加到预设">
+    <div class="dfield available" data-fid="${escAttr(f.id)}" title="点击添加到预设">
       <div class="dlbl">${esc(f.name)}</div>
       <span class="dtype">${f.type}</span>
     </div>
@@ -2009,8 +2029,8 @@ window.buildDetailHTML = function(preset, profile) {
 
   return `
     <div class="detail-meta">
-      <input class="dfi-meta" id="dn-${preset.id}" value="${esc(preset.name)}" placeholder="预设名称" style="flex:2;">
-      <input class="dfi-meta" id="dt-${preset.id}" value="${esc((preset.tags||[]).join(', '))}" placeholder="标签（逗号分隔）" style="flex:3;">
+      <input class="dfi-meta" id="dn-${escAttr(preset.id)}" value="${escAttr(preset.name)}" placeholder="预设名称" style="flex:2;">
+      <input class="dfi-meta" id="dt-${escAttr(preset.id)}" value="${escAttr((preset.tags||[]).join(', '))}" placeholder="标签（逗号分隔）" style="flex:3;">
     </div>
 
     <div class="dtab-bar">
@@ -2023,18 +2043,18 @@ window.buildDetailHTML = function(preset, profile) {
       <div class="detail-fields-header">
         <span>已选字段</span>
       </div>
-      <div class="detail-grid" id="selected-fields-${preset.id}">
+      <div class="detail-grid" id="selected-fields-${escAttr(preset.id)}">
         ${gridHTML || '<div style="color:var(--t2);font-size:12px;grid-column:1/-1;text-align:center;padding:14px;">点击「可选字段」中的项添加到此预设</div>'}
       </div>
 
       ${availableFields.length ? `
       <div style="margin-top:10px;">
-        <button class="btn btn-g btn-sm show-available-btn" data-pid="${preset.id}" style="width:100%;justify-content:center;">＋ 添加字段（${availableFields.length}）</button>
-        <div class="available-wrap" id="available-wrap-${preset.id}" style="display:none;">
+        <button class="btn btn-g btn-sm show-available-btn" data-pid="${escAttr(preset.id)}" style="width:100%;justify-content:center;">＋ 添加字段（${availableFields.length}）</button>
+        <div class="available-wrap" id="available-wrap-${escAttr(preset.id)}" style="display:none;">
           <div class="detail-fields-header" style="margin-top:12px;">
             <span>可选字段（点击添加）</span>
           </div>
-          <div class="detail-grid available-fields" id="available-fields-${preset.id}">
+          <div class="detail-grid available-fields" id="available-fields-${escAttr(preset.id)}">
             ${availableHTML}
           </div>
         </div>
@@ -2043,7 +2063,7 @@ window.buildDetailHTML = function(preset, profile) {
     </div>
 
     <div class="dtab-panel" data-dtabp="text">
-      <textarea class="dfi-text" id="ptxt-${preset.id}" spellcheck="false" style="min-height:200px;">${esc(previewText)}</textarea>
+      <textarea class="dfi-text" id="ptxt-${escAttr(preset.id)}" spellcheck="false" style="min-height:200px;">${esc(previewText)}</textarea>
       <div style="font-size:10.5px;color:var(--t2);margin-top:4px;">格式：每行 <code>字段名：值</code>，多行值直接换行即可</div>
     </div>
 
@@ -2323,8 +2343,8 @@ function renderFlows() {
   if (empty) empty.style.display = 'none';
 
   list.innerHTML = flows.map((flow, fi) => `
-    <div class="flow-card" data-fid="${flow.id}">
-      <div class="flow-card-hd" data-fid="${flow.id}">
+    <div class="flow-card" data-fid="${escAttr(flow.id)}">
+      <div class="flow-card-hd" data-fid="${escAttr(flow.id)}">
         <div class="flow-hd-l">
           <div class="flow-ico">⚡</div>
           <div>
@@ -2333,12 +2353,12 @@ function renderFlows() {
           </div>
         </div>
         <div class="flow-acts">
-          <button class="btn btn-ok btn-sm flow-run" data-fid="${flow.id}">▶ 运行</button>
-          <button class="bico flow-set-default" data-fid="${flow.id}" title="${flow.isDefault ? '取消默认' : '设为默认'}">${flow.isDefault ? '⭐' : '☆'}</button>
-          <button class="bico flow-toggle" data-fid="${flow.id}" title="展开编辑">▼</button>
+          <button class="btn btn-ok btn-sm flow-run" data-fid="${escAttr(flow.id)}">▶ 运行</button>
+          <button class="bico flow-set-default" data-fid="${escAttr(flow.id)}" title="${flow.isDefault ? '取消默认' : '设为默认'}">${flow.isDefault ? '⭐' : '☆'}</button>
+          <button class="bico flow-toggle" data-fid="${escAttr(flow.id)}" title="展开编辑">▼</button>
         </div>
       </div>
-      <div class="flow-detail" id="fd-${flow.id}"></div>
+      <div class="flow-detail" id="fd-${escAttr(flow.id)}"></div>
     </div>
   `).join('');
 
@@ -2406,19 +2426,19 @@ function renderFlows() {
 
 function buildFlowDetail(flow) {
   const stepsHTML = flow.steps.map((step, si) => buildStepHTML(step, si)).join('');
-  const profileOpts = profiles.map(p => `<option value="${p.id}">${esc(p.name)}</option>`).join('');
+  const profileOpts = profiles.map(p => `<option value="${escAttr(p.id)}">${esc(p.name)}</option>`).join('');
 
   return `
     <div style="padding:12px;">
       <div class="flow-meta-row">
-        <input class="inp" id="fn-${flow.id}" value="${esc(flow.name)}" placeholder="流程名称" style="flex:1;">
+        <input class="inp" id="fn-${escAttr(flow.id)}" value="${escAttr(flow.name)}" placeholder="流程名称" style="flex:1;">
       </div>
-      <div class="step-list" id="sl-${flow.id}">${stepsHTML}</div>
-      <button class="add-step-btn" id="add-step-${flow.id}">＋ 添加步骤</button>
+      <div class="step-list" id="sl-${escAttr(flow.id)}">${stepsHTML}</div>
+      <button class="add-step-btn" id="add-step-${escAttr(flow.id)}">＋ 添加步骤</button>
       <div class="flow-acts-bar">
-        <button class="flow-run-btn" data-fid="${flow.id}">▶ 运行流程</button>
-        <button class="btn btn-p btn-sm" data-act="save-flow" data-fid="${flow.id}">💾 保存</button>
-        <button class="btn btn-err btn-sm" data-act="del-flow" data-fid="${flow.id}">🗑️ 删除</button>
+        <button class="flow-run-btn" data-fid="${escAttr(flow.id)}">▶ 运行流程</button>
+        <button class="btn btn-p btn-sm" data-act="save-flow" data-fid="${escAttr(flow.id)}">💾 保存</button>
+        <button class="btn btn-err btn-sm" data-act="del-flow" data-fid="${escAttr(flow.id)}">🗑️ 删除</button>
       </div>
     </div>`;
 }
@@ -2429,7 +2449,7 @@ function buildStepHTML(step, si) {
     { v:'fill',    l:'✏️ 填充预设' },
     { v:'wait',    l:'⏳ 等待延迟' },
     { v:'waitFor', l:'👁️ 等待元素出现' },
-  ].map(o => `<option value="${o.v}"${step.type===o.v?' selected':''}>${o.l}</option>`).join('');
+  ].map(o => `<option value="${escAttr(o.v)}"${step.type===o.v?' selected':''}>${o.l}</option>`).join('');
 
   let cfg = '';
   if (step.type === 'click') {
@@ -2442,14 +2462,14 @@ function buildStepHTML(step, si) {
         </div>
         <div class="step-row">
           <span class="step-lbl">点击后等待</span>
-          <input class="step-inp" type="number" style="width:70px;" placeholder="300" value="${step.wait||300}" data-key="wait">
+          <input class="step-inp" type="number" style="width:70px;" placeholder="300" value="${escAttr(step.wait ?? 300)}" data-key="wait">
           <span class="step-lbl">ms</span>
         </div>
       </div>`;
   } else if (step.type === 'fill') {
-    const profileSel = profiles.map(p => `<option value="${p.id}"${step.profileId===p.id?' selected':''}>${esc(p.name)}</option>`).join('');
+    const profileSel = profiles.map(p => `<option value="${escAttr(p.id)}"${step.profileId===p.id?' selected':''}>${esc(p.name)}</option>`).join('');
     const activeP = profiles.find(p => p.id === step.profileId) || profiles[0];
-    const presetSel = (activeP?.presets||[]).map(p => `<option value="${p.id}"${step.presetId===p.id?' selected':''}>${esc(p.name)}</option>`).join('');
+    const presetSel = (activeP?.presets||[]).map(p => `<option value="${escAttr(p.id)}"${step.presetId===p.id?' selected':''}>${esc(p.name)}</option>`).join('');
     cfg = `
       <div class="step-cfg">
         <select class="step-inp step-profile-sel" data-key="profileId">
@@ -2460,7 +2480,7 @@ function buildStepHTML(step, si) {
         </select>
         <div class="step-row">
           <span class="step-lbl">填充后延迟</span>
-          <input class="step-inp" type="number" style="width:70px;" placeholder="200" value="${step.delay||200}" data-key="delay">
+          <input class="step-inp" type="number" style="width:70px;" placeholder="200" value="${escAttr(step.delay ?? 200)}" data-key="delay">
           <span class="step-lbl">ms</span>
         </div>
       </div>`;
@@ -2469,7 +2489,7 @@ function buildStepHTML(step, si) {
       <div class="step-cfg">
         <div class="step-row">
           <span class="step-lbl">等待时长</span>
-          <input class="step-inp" type="number" style="width:90px;" placeholder="500" value="${step.ms||500}" data-key="ms">
+          <input class="step-inp" type="number" style="width:90px;" placeholder="500" value="${escAttr(step.ms ?? 500)}" data-key="ms">
           <span class="step-lbl">ms</span>
         </div>
       </div>`;
@@ -2482,7 +2502,7 @@ function buildStepHTML(step, si) {
         </div>
         <div class="step-row">
           <span class="step-lbl">最长等待</span>
-          <input class="step-inp" type="number" style="width:90px;" placeholder="5000" value="${step.timeout||5000}" data-key="timeout">
+          <input class="step-inp" type="number" style="width:90px;" placeholder="5000" value="${escAttr(step.timeout ?? 5000)}" data-key="timeout">
           <span class="step-lbl">ms</span>
         </div>
       </div>`;
@@ -2541,7 +2561,7 @@ function bindFlowDetail(panel, flow) {
         const presetSel = sel.closest('.step-cfg').querySelector('.step-preset-sel');
         if (presetSel && activeP) {
           presetSel.innerHTML = activeP.presets.map(p =>
-            `<option value="${p.id}">${esc(p.name)}</option>`).join('');
+            `<option value="${escAttr(p.id)}">${esc(p.name)}</option>`).join('');
         }
       });
     });
