@@ -2505,6 +2505,17 @@
       border-color: var(--b0);
       color: var(--t0);
     }
+    /*
+     * FX-09: [data-theme="dark"] .inp 的 background 简写（0,2,0）会把 background-image
+     * 重置为 none，而 [data-theme="dark"] select（0,1,1）无法覆盖。
+     * 此处用 select.inp（0,2,1）恢复暗色箭头，覆盖 #new-ftype、.ctype-e.inp、.dv-sel.inp。
+     * 定位/重复方式与亮色 select.inp 规则保持一致。
+     */
+    [data-theme="dark"] select.inp {
+      background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6'%3E%3Cpath d='M0 0l5 6 5-6z' fill='%238b949e'/%3E%3C/svg%3E");
+      background-repeat: no-repeat;
+      background-position: right 8px center;
+    }
     [data-theme="dark"] .afc-section,
     [data-theme="dark"] .afc-card {
       background: var(--bg1);
