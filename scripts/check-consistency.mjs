@@ -59,16 +59,39 @@ const readme = mustRead('README.md', 2);
 if (readme !== null && manifest?.version) {
   const ver = manifest.version;
 
-  // 2a. 徽章版本（shields.io 行内的 x.y.z）必须与 manifest 一致
+  // 2a. 徽章版本校验：
+  // - 「Chrome MV3」徽章代表本次发布版本，必须与 manifest 完全一致；
+  // - 商店（Edge Add-ons 等）徽章是商店已发布版本，落后于 manifest 属正常；
+  //   仅当商店版本高于 manifest 时告警（不报错）。
   const badgeLines = readme.split('\n').filter((l) => l.includes('shields.io'));
-  const badgeVers = new Set();
+  const badgeVersion = (line) => {
+    const m = line.match(/(\d+\.\d+\.\d+)/);
+    return m ? m[1] : null;
+  };
+  const versionParts = (v) => v.split('.').map(Number);
+  const compareVersion = (a, b) => {
+    const pa = versionParts(a), pb = versionParts(b);
+    const len = Math.max(pa.length, pb.length);
+    for (let i = 0; i < len; i++) {
+      const diff = (pa[i] || 0) - (pb[i] || 0);
+      if (diff !== 0) return diff > 0 ? 1 : -1;
+    }
+    return 0;
+  };
+  let chromeBadgeFound = false;
   for (const line of badgeLines) {
-    for (const m of line.matchAll(/\d+\.\d+\.\d+/g)) badgeVers.add(m[0]);
+    const v = badgeVersion(line);
+    if (!v) continue;
+    if (/chrome/i.test(line)) {
+      // Chromium 发布徽章：必须与 manifest 一致
+      chromeBadgeFound = true;
+      if (v !== ver) err(`[2] README Chrome MV3 徽章版本 ${v} 与 manifest.json 版本 ${ver} 不一致`);
+    } else if (compareVersion(v, ver) > 0) {
+      // 商店已发布版本允许落后，仅当高于 manifest 时提示
+      warn(`README 商店徽章版本 ${v} 高于 manifest.json 版本 ${ver}`);
+    }
   }
-  for (const v of badgeVers) {
-    if (v !== ver) err(`[2] README 徽章版本 ${v} 与 manifest.json 版本 ${ver} 不一致`);
-  }
-  if (badgeVers.size === 0) warn('README 未找到版本徽章，无法校验版本号');
+  if (!chromeBadgeFound) warn('README 未找到 Chrome MV3 版本徽章，无法校验版本号');
 
   // 2b. 最新 changelog 段落版本应为当前版本（历史条目为低版本属正常）
   const changelogVers = [...readme.matchAll(/^###\s+v(\d+\.\d+\.\d+)/gm)].map((m) => m[1]);

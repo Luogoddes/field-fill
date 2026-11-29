@@ -64,7 +64,15 @@ async function sendToContent(tabId, message) {
     const reason = (error && error.message) || '';
     // 仅连接不存在时注入；业务错误不重复执行填充。
     if (!/receiving end does not exist|could not establish connection/i.test(reason)) throw error;
-    await chrome.scripting.executeScript({ target: { tabId }, files: ['content.js'] });
+    try {
+      await chrome.scripting.executeScript({ target: { tabId }, files: ['content.js'] });
+    } catch (injectError) {
+      // ★ DEL-4：注入失败（chrome://、商店页等受保护页面）单独标记，
+      // 调用方据此使用“无法注入”而非“页面未响应”的文案。
+      const wrapped = new Error((injectError && injectError.message) || 'content script injection failed');
+      wrapped.uffInjectionFailed = true;
+      throw wrapped;
+    }
     return chrome.tabs.sendMessage(tabId, message);
   }
 }
@@ -161,7 +169,11 @@ async function doFillActiveProfile(tabId) {
     return true;
   } catch (e) {
     console.warn('[UFF] fill failed:', e.message);
-    await chrome.tabs.sendMessage(tabId, { action: 'showToast', msg: '⚠️ 填充失败：页面未响应，请刷新后重试', type: 'error' }).catch(() => {});
+    // ★ DEL-4：注入失败与连接/业务失败区分文案，避免对受保护页面给出“刷新重试”的误导
+    const toastMsg = e && e.uffInjectionFailed
+      ? '⚠️ 无法注入填充脚本（页面可能受浏览器保护）'
+      : '⚠️ 填充失败：页面未响应，请刷新后重试';
+    await chrome.tabs.sendMessage(tabId, { action: 'showToast', msg: toastMsg, type: 'error' }).catch(() => {});
     return false;
   }
 }

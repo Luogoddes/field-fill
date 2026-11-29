@@ -293,6 +293,24 @@
     return true;
   }
 
+  // 统一设置 checkbox / radio：false 列表判定 → 原生 setter → click/input/change → 回读
+  // 元素实际类型优先；非原生控件仅在其确实具备 checked 属性时兜底。
+  function setCheckedValue(el, val) {
+    const wantChecked = !/^(false|0|off|no|unchecked|)$/i.test(String(val == null ? '' : val).trim());
+    if (el.tagName === 'INPUT' && (el.type === 'checkbox' || el.type === 'radio')) {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'checked')?.set;
+      setter ? setter.call(el, wantChecked) : (el.checked = wantChecked);
+    } else if ('checked' in el) {
+      el.checked = wantChecked;
+    } else {
+      return false;
+    }
+    el.dispatchEvent(new Event('click',  { bubbles: true }));
+    el.dispatchEvent(new Event('input',  { bubbles: true }));
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+    return el.checked === wantChecked;
+  }
+
   // 填充 Ant Design / Element UI / MUI / React-Select 等自定义下拉组件
   function setCustomSelectValue(root, val) {
     const raw = String(val).trim();
@@ -489,15 +507,8 @@
         // 复选框/单选框必须设置 checked，而不是 value
         // 按元素实际类型识别（兼容未在 def.type 中标注 checkbox/radio 的配置）
         if (el.tagName === 'INPUT' && (el.type === 'checkbox' || el.type === 'radio')) {
-          // ★ FX-05 / P1：原生 checked setter 写入，派发 click/input/change 后以最终回读为准
-          // （Chromium 下 new Event('click') 不会触发原生翻转；MouseEvent('click') 才会，故用 Event）
-          const wantChecked = !/^(false|0|off|no|unchecked|)$/i.test(String(val).trim());
-          const checkedSetter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'checked')?.set;
-          checkedSetter ? checkedSetter.call(el, wantChecked) : (el.checked = wantChecked);
-          el.dispatchEvent(new Event('click',  { bubbles: true }));
-          el.dispatchEvent(new Event('input',  { bubbles: true }));
-          el.dispatchEvent(new Event('change', { bubbles: true }));
-          if (el.checked === wantChecked) success++;
+          // ★ FX-05 / P1：统一 setCheckedValue 写入，派发 click/input/change 后以最终回读为准
+          if (setCheckedValue(el, val)) success++;
           else { fail++; failedFields.push({ fid, selector: def.selector, reason: 'checked 回读不一致', actual: el.checked }); }
         } else if (def.type === 'text' || def.type === 'textarea') {
           const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
@@ -1379,15 +1390,11 @@
         }
       }
       try {
-        if (el.tagName === 'INPUT' && (el.type === 'checkbox' || el.type === 'radio')) {
-          // 自动填充与手动填充保持一致：复选框/单选设置 checked 而非 value
-          var autoChecked = val === true || val === 1 || /^(true|1|yes|on|checked)$/i.test(String(val).trim());
-          var autoCheckedSetter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'checked');
-          if (autoCheckedSetter && autoCheckedSetter.set) autoCheckedSetter.set.call(el, autoChecked);
-          else el.checked = autoChecked;
-          el.dispatchEvent(new Event('input',  { bubbles: true }));
-          el.dispatchEvent(new Event('change', { bubbles: true }));
-          s++;
+        // 复选框/单选框：元素实际类型优先，def.type 作为兜底入口，统一走 setCheckedValue
+        // 两处入口共用同一实现（false 列表判定 → click/input/change → 回读），与 doFill 一致
+        if ((el.tagName === 'INPUT' && (el.type === 'checkbox' || el.type === 'radio')) ||
+            def.type === 'checkbox' || def.type === 'radio') {
+          if (setCheckedValue(el, val)) s++; else f++;
         } else if (def.type === 'select') {
           if (el.tagName === 'SELECT') {
             if (window.__uff && window.__uff.setSelectValue) {
@@ -1411,16 +1418,6 @@
             else if (cr === 'pending') p++;
             else f++;
           } else { f++; }
-        } else if (def.type === 'checkbox' || def.type === 'radio') {
-          // ★ FX-05：自动填充同样按控件类型处理 checkbox/radio（原生 setter + click/change + 回读校验）
-          var wantChecked = !/^(false|0|off|no|unchecked|)$/i.test(String(val).trim());
-          var chkSetter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'checked');
-          if (chkSetter && chkSetter.set) chkSetter.set.call(el, wantChecked); else el.checked = wantChecked;
-          el.dispatchEvent(new Event('click',  { bubbles: true }));
-          // ★ R7-F3：与 doFill 保持一致，写入 → click/input/change → 回读
-          el.dispatchEvent(new Event('input',  { bubbles: true }));
-          el.dispatchEvent(new Event('change', { bubbles: true }));
-          if (el.checked === wantChecked) s++; else f++;
         } else {
           var proto  = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
           var setter = Object.getOwnPropertyDescriptor(proto, 'value');
