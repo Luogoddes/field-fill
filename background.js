@@ -291,7 +291,9 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         // ★ FX-08：jumpFill 单一消费者 = background（tab complete 后统一填充）；
         //   content 读取 pending 仅用于抑制自动填充，不再自己填充，避免双重填充
         const initTab = await chrome.tabs.get(tabId).catch(() => null);
-        const initUrl = initTab ? initTab.url : '';
+        // ★ P3：popup 先 tabs.create 再发 jumpFill，此时 tab.url 可能仍为 about:blank，
+        //   优先取 pendingUrl 作为 URL 校验基线
+        const initUrl = initTab ? (initTab.pendingUrl || initTab.url || '') : '';
         const pendingKey = `__uffJumpFill_${tabId}`;
         await chrome.storage.local.set({
           [pendingKey]: { config: msg.config, fieldMap: msg.fieldMap, url: initUrl, ts: Date.now() }
@@ -305,15 +307,21 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
             const curTab = await chrome.tabs.get(tabId).catch(() => null);
             const curUrl = curTab ? curTab.url : '';
             if (initUrl && (!curUrl || !samePage(initUrl, curUrl))) {
-              chrome.storage.local.remove(pendingKey);
-              console.warn('[UFF] jumpFill 放弃：页面已跳转', { initUrl, curUrl });
+              chrome.storage.local.remove(pendingKey).catch(() => {});
+              // ★ P3：放弃填充不得静默 —— 明确日志 + 尽力补一次 Toast
+              console.warn('[UFF] jumpFill 放弃：页面地址与发起时不一致', { initUrl, curUrl });
+              chrome.tabs.sendMessage(tabId, {
+                action: 'showToast',
+                msg: '⚠️ 跳转填充已放弃：页面地址与发起时不一致',
+                type: 'warning'
+              }).catch(() => {});
               return;
             }
             await chrome.scripting.executeScript({ target: { tabId }, files: ['content.js'] });
             await chrome.tabs.sendMessage(tabId, { action: 'fillDirect', config: msg.config, fieldMap: msg.fieldMap });
           } catch (_) {}
           // 清理 pending 数据
-          chrome.storage.local.remove(pendingKey);
+          chrome.storage.local.remove(pendingKey).catch(() => {});
         };
 
         // 先检查当前 tab 状态：若已 complete 则直接填充（避免错过 complete 事件）

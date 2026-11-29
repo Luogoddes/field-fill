@@ -375,11 +375,19 @@
       return true;
     }
 
-    if (pickOption()) return true;
+    // ★ P7：搜索输入框提前声明，供 pickOption 命中后的同步校验（isSelected）使用
+    const searchInput = container.querySelector('.ant-select-selection-search-input, .el-input__inner, input[role="combobox"], input:not([type="hidden"])');
+
+    // 2. 同步命中选项 —— ★ P7：命中后必须校验选中态，不得无校验 return true
+    if (pickOption()) {
+      if (isSelected()) return true;
+      // 组件选中态可能异步渲染：先返回 pending，稍后复核，失败补 Toast
+      verifyAndReport(3);
+      return 'pending';
+    }
 
     // 3. 可搜索下拉：尝试在输入框输入值触发筛选后再选
     // ★ FX-05：未命中不得计成功 —— 调度异步路径后返回 'pending'，完成后校验选中文本/输入框值
-    const searchInput = container.querySelector('.ant-select-selection-search-input, .el-input__inner, input[role="combobox"], input:not([type="hidden"])');
     if (!searchInput || searchInput.offsetParent === null || searchInput.readOnly || searchInput.style.opacity === '0') {
       // 无可用的搜索输入框且同步未命中：明确失败，不算成功
       return false;
@@ -395,12 +403,12 @@
       // 校验选中文本或输入框值（大小写不敏感，允许展示文本包含目标）
       const disp = getSelectedText().toLowerCase();
       if (disp && (disp === rawLower || disp.includes(rawLower))) return true;
-      const iv = String(searchInput.value || '').trim().toLowerCase();
+      const iv = searchInput ? String(searchInput.value || '').trim().toLowerCase() : '';
       if (iv && (iv === rawLower || iv.includes(rawLower))) return true;
       return false;
     }
     function reportFail(reason) {
-      const actual = (getSelectedText() || String(searchInput.value || '')).trim() || '(空)';
+      const actual = (getSelectedText() || (searchInput ? String(searchInput.value || '') : '')).trim() || '(空)';
       console.warn('[UFF] 自定义下拉填充校验失败：' + reason, { selector: getSel(root), val: raw, actual });
       try { showToast('⚠️ 自定义下拉「' + raw + '」' + reason, 'warning'); } catch (_e) {}
     }
@@ -434,6 +442,28 @@
     return 'pending';
   }
 
+  // ★ P1：回读等价判定 —— 允许页面 formatter 同步改写（trim/大小写/日期补零），
+  //   但回读为空（真实空值 / 浏览器拒绝的非法日期）一律视为失败。
+  function normalizeFillValue(v) { return String(v == null ? '' : v).trim().toLowerCase(); }
+  // ★ P1：date 输入框只接受 yyyy-mm-dd；对合法但未补零的 YYYY-M-D 先补零，避免误判失败
+  function padDateForInput(v) {
+    const m = /^(\d{4})-(\d{1,2})-(\d{1,2})$/.exec(String(v == null ? '' : v).trim());
+    if (!m) return String(v == null ? '' : v);
+    return m[1] + '-' + String(+m[2]).padStart(2, '0') + '-' + String(+m[3]).padStart(2, '0');
+  }
+  function valuesEquivalent(after, written, isDateType) {
+    const a = String(after == null ? '' : after);
+    const w = String(written == null ? '' : written);
+    if (!a.trim()) return false;
+    if (a === w) return true;
+    if (isDateType) {
+      const ra = a.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
+      const rw = w.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
+      if (ra && rw) return +ra[1] === +rw[1] && +ra[2] === +rw[2] && +ra[3] === +rw[3];
+    }
+    return normalizeFillValue(a) === normalizeFillValue(w);
+  }
+
   // ── Core fill ─────────────────────────────────────────
   function doFill(config, fieldMap) {
     let success = 0, fail = 0, pending = 0;
@@ -447,11 +477,13 @@
       if (!el) { fail++; failedFields.push({ fid, selector: def.selector, reason: '元素未找到' }); continue; }
       try {
         if (def.type === 'checkbox' || def.type === 'radio') {
-          // ★ FX-05：原生 checked setter 写入并派发 click/change，回读校验
+          // ★ FX-05 / P1：原生 checked setter 写入，派发 click/input/change 后以最终回读为准
+          // （Chromium 下 new Event('click') 不会触发原生翻转；MouseEvent('click') 才会，故用 Event）
           const wantChecked = !/^(false|0|off|no|unchecked|)$/i.test(String(val).trim());
           const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'checked')?.set;
           setter ? setter.call(el, wantChecked) : (el.checked = wantChecked);
           el.dispatchEvent(new Event('click',  { bubbles: true }));
+          el.dispatchEvent(new Event('input',  { bubbles: true }));
           el.dispatchEvent(new Event('change', { bubbles: true }));
           if (el.checked === wantChecked) success++;
           else { fail++; failedFields.push({ fid, selector: def.selector, reason: 'checked 回读不一致', actual: el.checked }); }
@@ -462,8 +494,8 @@
           setter ? setter.call(el, written) : (el.value = written);
           el.dispatchEvent(new Event('input',  { bubbles: true }));
           el.dispatchEvent(new Event('change', { bubbles: true }));
-          // ★ FX-05：写入后回读校验
-          if (String(el.value) === written) success++;
+          // ★ P1：派发后做最终回读；页面同步格式化（trim/大写）不判失败，回读为空才失败
+          if (valuesEquivalent(el.value, written, false)) success++;
           else { fail++; failedFields.push({ fid, selector: def.selector, reason: '写入后回读不一致', actual: el.value }); }
         } else if (def.type === 'select') {
           // 原生 <select>
@@ -480,12 +512,13 @@
           }
         } else if (def.type === 'time' || def.type === 'date') {
           const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
-          const written = String(val);
+          // ★ P1：date 输入框写入前补零（浏览器会拒绝非 yyyy-mm-dd 格式）
+          const written = def.type === 'date' ? padDateForInput(String(val)) : String(val);
           setter ? setter.call(el, written) : (el.value = written);
           el.dispatchEvent(new Event('input',  { bubbles: true }));
           el.dispatchEvent(new Event('change', { bubbles: true }));
-          // ★ FX-05：写入后回读校验（日期/时间写入时浏览器会规范化，不一致即失败）
-          if (String(el.value) === written) success++;
+          // ★ P1：派发后最终回读；日期补零/格式化不判失败，真实空值/非法日期（回读为空）判失败
+          if (valuesEquivalent(el.value, written, def.type === 'date')) success++;
           else { fail++; failedFields.push({ fid, selector: def.selector, reason: '写入后回读不一致', actual: el.value }); }
         }
       } catch (e) { fail++; failedFields.push({ fid, selector: def.selector, reason: e.message }); console.debug('[UFF]', fid, e.message); }
@@ -1252,7 +1285,7 @@
   }
 
   function autoFill(config, fieldMap, overwrite) {
-    var s = 0, f = 0;
+    var s = 0, f = 0, p = 0;
     for (var fid in fieldMap) {
       if (!fieldMap.hasOwnProperty(fid)) continue;
       var def = fieldMap[fid];
@@ -1265,11 +1298,15 @@
       var el = window.__uff && window.__uff.findElement ? window.__uff.findElement(def.selector) : document.querySelector(def.selector);
       if (!el) { f++; continue; }
       if (!overwrite) {
-        // ★ FX-05：按控件类型判断是否已有值（select 看 value/selectedIndex，checkbox/radio 看 checked，其余看 value）
+        // ★ FX-05 / P6：按控件类型判断是否已有值（select 看选中项是否为占位，checkbox/radio 看 checked，其余看 value）
         var cur;
         if (def.type === 'select') {
           if (el.tagName === 'SELECT') {
-            if ((el.value && String(el.value).trim()) || el.selectedIndex > 0) continue;
+            // ★ P6：以选中项的 disabled/value 判定占位项：
+            //   非占位（有真实默认值）才跳过；index>0 但 value 为空视为未选中，继续填充
+            var selOpt = el.selectedOptions && el.selectedOptions[0];
+            var isPlaceholder = !selOpt || selOpt.disabled || String(selOpt.value || '').trim() === '';
+            if (!isPlaceholder) continue;
           } else {
             cur = ((el.value || '') + ' ' + (el.textContent || '')).trim();
             if (cur) continue;
@@ -1299,9 +1336,11 @@
               if (ok) { el.dispatchEvent(new Event('change', { bubbles: true })); s++; } else f++;
             }
           } else if (window.__uff && window.__uff.setCustomSelectValue) {
-            // 'pending' 视为已调度成功（异步完成后再校验，失败会补 Toast）
+            // ★ P4：只有 confirmed true 计成功；'pending' 单独计校验中，不计入成功
             var cr = window.__uff.setCustomSelectValue(el, val);
-            if (cr === true || cr === 'pending') s++; else f++;
+            if (cr === true) s++;
+            else if (cr === 'pending') p++;
+            else f++;
           } else { f++; }
         } else if (def.type === 'checkbox' || def.type === 'radio') {
           // ★ FX-05：自动填充同样按控件类型处理 checkbox/radio（原生 setter + click/change + 回读校验）
@@ -1321,7 +1360,7 @@
         }
       } catch (_) { f++; }
     }
-    return { s: s, f: f };
+    return { s: s, f: f, p: p };
   }
 
   function showAutoToast(msg, type) {
@@ -1354,7 +1393,7 @@
     function doAttempt() {
       if (!shouldAutoFill()) { cleanup(); return; }
 
-      var totalS = 0, totalF = 0;
+      var totalS = 0, totalF = 0, totalP = 0;
       var seen = new Set();
       group.forEach(function(item) {
         if (seen.has(item.preset.id)) return;
@@ -1375,12 +1414,14 @@
           }
         }
         var res = autoFill(resolvedConfig, fieldMap, item.overwrite);
-        totalS += res.s; totalF += res.f;
+        totalS += res.s; totalF += res.f; totalP += (res.p || 0);
       });
 
-      if (totalS > 0) {
+      if (totalS > 0 || totalP > 0) {
         markAutoFillDone();
-        showAutoToast('🤖 自动填充：' + names.join('、') + ' — 成功 ' + totalS + ' 个字段', 'success');
+        // ★ P4：摘要区分“成功 N / 校验中 M”，pending 不计入成功数
+        var statMsg = '成功 ' + totalS + ' 个字段' + (totalP > 0 ? ' / 校验中 ' + totalP : '');
+        showAutoToast('🤖 自动填充：' + names.join('、') + ' — ' + statMsg, totalS > 0 ? 'success' : 'warning');
         cleanup();
         return;
       }
@@ -1503,22 +1544,21 @@
   // ★ 修复 jumpFill 竞态：启动时先检查是否有 jumpFill 待处理数据
   // ★ FX-08：jumpFill 的填充由 background 在 tab complete 后统一发送 fillDirect（单一消费者），
   //   content 只读取 pending 状态用于抑制自动填充，避免双重填充
-  function checkPendingJumpFill() {
+  async function checkPendingJumpFill() {
     try {
-      chrome.runtime.sendMessage({ action: 'checkJumpFill' }).then(function(resp) {
-        if (resp && resp.config && resp.fieldMap) {
-          // 抑制自动填充（实际填充由 background 完成）
-          if (window.__uffAutoFillState) window.__uffAutoFillState.markDone();
-        }
-      }).catch(function() {});
+      // ★ P9：await 消息返回后再启动自动填充，消除“抑制 vs 填充”竞态
+      var resp = await chrome.runtime.sendMessage({ action: 'checkJumpFill' });
+      if (resp && resp.config && resp.fieldMap) {
+        // 抑制自动填充（实际填充由 background 完成）
+        if (window.__uffAutoFillState) window.__uffAutoFillState.markDone();
+      }
     } catch (_) {}
   }
 
   if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', function() { checkPendingJumpFill(); run(false); });
+    document.addEventListener('DOMContentLoaded', async function() { await checkPendingJumpFill(); run(false); });
   } else {
-    checkPendingJumpFill();
-    run(false);
+    (async function() { await checkPendingJumpFill(); run(false); })();
   }
 })();
 
