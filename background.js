@@ -57,9 +57,19 @@ function resolveSharedValues(config, sharedValues) {
 // ══════════════════════════════════════════════
 //  Fill Helper (hotkey & context menu)
 // ══════════════════════════════════════════════
+
+// 判断两次 URL 的 origin 与 pathname 是否一致（jumpFill 防跳页误填，FX-08）
+function samePage(urlA, urlB) {
+  try {
+    const a = new URL(urlA), b = new URL(urlB);
+    return a.origin === b.origin && a.pathname === b.pathname;
+  } catch (_) { return false; }
+}
+
 async function doFillActiveProfile(tabId) {
   const { profiles } = await chrome.storage.local.get('profiles');
-  const active = (profiles || []).find(p => p.isActive) || profiles?.[0];
+  const list = Array.isArray(profiles) ? profiles : [];
+  const active = list.find(p => p.isActive) || list[0];
   // 错误反馈：无激活 Profile 时通过 content.js 显示 Toast
   if (!active) {
     try {
@@ -68,7 +78,9 @@ async function doFillActiveProfile(tabId) {
     } catch (_) {}
     return false;
   }
-  const preset = active.presets.find(p => p.isDefault) || active.presets[0];
+  // ★ FX-08：presets / fields 前加 Array.isArray 兜底，避免畸形数据抛错
+  const presets = Array.isArray(active.presets) ? active.presets : [];
+  const preset = presets.find(p => p.isDefault) || presets[0];
   if (!preset) {
     try {
       await chrome.scripting.executeScript({ target: { tabId }, files: ['content.js'] }).catch(() => {});
@@ -77,33 +89,56 @@ async function doFillActiveProfile(tabId) {
     return false;
   }
   const fieldMap = {};
-  (active.fields || []).forEach(f => { fieldMap[f.id] = { selector: f.selector, type: f.type }; });
+  (Array.isArray(active.fields) ? active.fields : []).forEach(f => { fieldMap[f.id] = { selector: f.selector, type: f.type }; });
   const config = resolveSharedValues(preset.data || {}, active.sharedValues);
-  try { await chrome.scripting.executeScript({ target: { tabId }, files: ['content.js'] }); } catch (_) {}
+  // ★ FX-08：注入或发送失败时给用户 Toast，避免静默失败
+  try {
+    await chrome.scripting.executeScript({ target: { tabId }, files: ['content.js'] });
+  } catch (e) {
+    console.warn('[UFF] content 注入失败:', e.message);
+    await chrome.tabs.sendMessage(tabId, { action: 'showToast', msg: '⚠️ 无法注入填充脚本（页面可能受浏览器保护）', type: 'error' }).catch(() => {});
+    return false;
+  }
   try {
     await chrome.tabs.sendMessage(tabId, { action: 'fillDirect', config, fieldMap });
     return true;
-  } catch (e) { console.warn('[UFF] fill failed:', e.message); return false; }
+  } catch (e) {
+    console.warn('[UFF] fill failed:', e.message);
+    await chrome.tabs.sendMessage(tabId, { action: 'showToast', msg: '⚠️ 填充失败：页面未响应，请刷新后重试', type: 'error' }).catch(() => {});
+    return false;
+  }
 }
 
 // ══════════════════════════════════════════════
 //  Context Menu — plain text title only (no emoji), use 'all' contexts
 // ══════════════════════════════════════════════
-async function setupContextMenu() {
-  const { contextMenuEnabled = true } = await chrome.storage.local.get('contextMenuEnabled');
-  chrome.contextMenus.removeAll(() => {
-    if (contextMenuEnabled) {
-      chrome.contextMenus.create({
-        id: 'uff-fill',
-        title: '字段填充',
-        contexts: ['all']   // 'all' ensures it shows on right-click anywhere
-      }, () => {
-        if (chrome.runtime.lastError) {
-          console.error('[UFF] menu create error:', chrome.runtime.lastError.message);
+// ★ FX-08：模块级 promise 链，串行化 setupContextMenu / rebuildMenu 调用
+let _menuChain = Promise.resolve();
+
+function setupContextMenu() {
+  const run = () => new Promise(resolve => {
+    chrome.storage.local.get('contextMenuEnabled', ({ contextMenuEnabled = true }) => {
+      chrome.contextMenus.removeAll(() => {
+        if (contextMenuEnabled) {
+          chrome.contextMenus.create({
+            id: 'uff-fill',
+            title: '字段填充',
+            contexts: ['all']   // 'all' ensures it shows on right-click anywhere
+          }, () => {
+            if (chrome.runtime.lastError) {
+              console.error('[UFF] menu create error:', chrome.runtime.lastError.message);
+            }
+            resolve();
+          });
+        } else {
+          resolve();
         }
       });
-    }
+    });
   });
+  const p = _menuChain.then(run, run);
+  _menuChain = p.catch(() => {});
+  return p;
 }
 
 chrome.contextMenus.onClicked.addListener(async (info, tab) => {
@@ -135,7 +170,7 @@ chrome.runtime.onStartup.addListener(async () => {
 //  Data Migration
 // ══════════════════════════════════════════════
 async function migrateData() {
-  const data = await chrome.storage.local.get(['profiles', 'fieldConfig', 'presets', 'currentConfig']);
+  const data = await chrome.storage.local.get(['profiles', 'fieldConfig', 'presets', 'currentConfig', 'contextMenuEnabled']);
   // 仅当 profiles 键完全不存在时才迁移；空数组视为已初始化的合法状态
   if (Array.isArray(data.profiles)) return;
   const profile = { id: 'profile-migrated', name: '默认', isActive: true, tags: [], fields: [], sharedValues: {}, presets: [] };
@@ -152,14 +187,19 @@ async function migrateData() {
       tags: [], isDefault: p.isDefault || false, createdAt: p.createdAt || Date.now()
     }));
   }
+  // ★ FX-08：currentConfig 数据不丢 —— 并入 presets（迁移的配置，isDefault）
   if (data.currentConfig && Object.keys(data.currentConfig).length && !profile.presets.some(p => p.isDefault)) {
     profile.presets.unshift({
       id: 'preset-migrated', name: '迁移的配置',
       data: data.currentConfig, tags: [], isDefault: true, createdAt: Date.now()
     });
   }
-  if (typeof profile.sharedValues !== 'object' || profile.sharedValues === null) profile.sharedValues = {};
-  await chrome.storage.local.set({ profiles: [profile], contextMenuEnabled: true });
+  const patch = { profiles: [profile] };
+  // ★ FX-08：contextMenuEnabled 仅在从未设置过时默认开启，不覆盖用户选择
+  if (data.contextMenuEnabled === undefined) patch.contextMenuEnabled = true;
+  await chrome.storage.local.set(patch);
+  // ★ FX-08：迁移成功后清理旧 key（fieldConfig / presets / currentConfig）
+  await chrome.storage.local.remove(['fieldConfig', 'presets', 'currentConfig']);
 }
 
 // ══════════════════════════════════════════════
@@ -207,8 +247,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   }
 
   if (msg.action === 'rebuildMenu') {
-    setupContextMenu();
-    sendResponse({ ok: true });
+    // ★ FX-08：等菜单重建完成后再响应，避免并发 removeAll/create 竞争
+    setupContextMenu().then(() => sendResponse({ ok: true })).catch(() => sendResponse({ ok: false }));
     return true;
   }
 
@@ -245,15 +285,27 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
         // ★ 修复竞态：先把待填充数据存入 storage，content.js 加载时主动拉取
         // 这样即使自动填充先触发，content.js 也会先看到 pendingJumpFill 并抑制自动填充
+        // ★ FX-08：jumpFill 单一消费者 = background（tab complete 后统一填充）；
+        //   content 读取 pending 仅用于抑制自动填充，不再自己填充，避免双重填充
+        const initTab = await chrome.tabs.get(tabId).catch(() => null);
+        const initUrl = initTab ? initTab.url : '';
         const pendingKey = `__uffJumpFill_${tabId}`;
         await chrome.storage.local.set({
-          [pendingKey]: { config: msg.config, fieldMap: msg.fieldMap, ts: Date.now() }
+          [pendingKey]: { config: msg.config, fieldMap: msg.fieldMap, url: initUrl, ts: Date.now() }
         });
 
         const MAX = 20000; let done = false;
         const fill = async () => {
           if (done) return; done = true;
           try {
+            // ★ FX-08：填充前校验 URL 的 origin/pathname 与发起时一致，不一致清 pending 并放弃
+            const curTab = await chrome.tabs.get(tabId).catch(() => null);
+            const curUrl = curTab ? curTab.url : '';
+            if (initUrl && (!curUrl || !samePage(initUrl, curUrl))) {
+              chrome.storage.local.remove(pendingKey);
+              console.warn('[UFF] jumpFill 放弃：页面已跳转', { initUrl, curUrl });
+              return;
+            }
             await chrome.scripting.executeScript({ target: { tabId }, files: ['content.js'] });
             await chrome.tabs.sendMessage(tabId, { action: 'fillDirect', config: msg.config, fieldMap: msg.fieldMap });
           } catch (_) {}
