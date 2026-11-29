@@ -451,6 +451,14 @@
     if (!m) return String(v == null ? '' : v);
     return m[1] + '-' + String(+m[2]).padStart(2, '0') + '-' + String(+m[3]).padStart(2, '0');
   }
+  // ★ FX-05：time 输入框只接受 HH:MM / HH:MM:SS；对合法但未补零的 H:MM(:SS) 先补零，
+  //   否则浏览器写入后清空，合法时间会被误判为失败。非法值原样写入，由回读为空判定失败。
+  function padTimeForInput(v) {
+    const m = /^(\d{1,2}):(\d{2})(?::(\d{2}))?$/.exec(String(v == null ? '' : v).trim());
+    if (!m) return String(v == null ? '' : v);
+    const hh = String(+m[1]).padStart(2, '0');
+    return m[3] == null ? hh + ':' + m[2] : hh + ':' + m[2] + ':' + m[3];
+  }
   function valuesEquivalent(after, written, isDateType) {
     const a = String(after == null ? '' : after);
     const w = String(written == null ? '' : written);
@@ -512,12 +520,12 @@
           }
         } else if (def.type === 'time' || def.type === 'date') {
           const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
-          // ★ P1：date 输入框写入前补零（浏览器会拒绝非 yyyy-mm-dd 格式）
-          const written = def.type === 'date' ? padDateForInput(String(val)) : String(val);
+          // ★ FX-05 / P1：date 写入前补零（浏览器拒绝 YYYY-M-D）；time 写入前补零（浏览器拒绝 H:MM）
+          const written = def.type === 'date' ? padDateForInput(String(val)) : padTimeForInput(String(val));
           setter ? setter.call(el, written) : (el.value = written);
           el.dispatchEvent(new Event('input',  { bubbles: true }));
           el.dispatchEvent(new Event('change', { bubbles: true }));
-          // ★ P1：派发后最终回读；日期补零/格式化不判失败，真实空值/非法日期（回读为空）判失败
+          // ★ P1：派发后最终回读；日期/时间补零或格式化不判失败，真实空值/非法值（回读为空）判失败
           if (valuesEquivalent(el.value, written, def.type === 'date')) success++;
           else { fail++; failedFields.push({ fid, selector: def.selector, reason: '写入后回读不一致', actual: el.value }); }
         }
@@ -1348,6 +1356,8 @@
           var chkSetter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'checked');
           if (chkSetter && chkSetter.set) chkSetter.set.call(el, wantChecked); else el.checked = wantChecked;
           el.dispatchEvent(new Event('click',  { bubbles: true }));
+          // ★ R7-F3：与 doFill 保持一致，写入 → click/input/change → 回读
+          el.dispatchEvent(new Event('input',  { bubbles: true }));
           el.dispatchEvent(new Event('change', { bubbles: true }));
           if (el.checked === wantChecked) s++; else f++;
         } else {

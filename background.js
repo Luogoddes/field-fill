@@ -354,9 +354,9 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       const pending = data[key];
       if (pending && (Date.now() - pending.ts < 60000)) {
         sendResponse({ config: pending.config, fieldMap: pending.fieldMap });
-        chrome.storage.local.remove(key);
+        chrome.storage.local.remove(key).catch(() => {});
       } else {
-        if (pending) chrome.storage.local.remove(key);
+        if (pending) chrome.storage.local.remove(key).catch(() => {});
         sendResponse({});
       }
     });
