@@ -22,7 +22,7 @@
       --ok:   #047857;  /* 深绿：白字对比 ≥4.5:1 (FX-09) */
       --okl:  #065f46;
       --warn: #b45309;  /* 深琥珀：白字对比 ≥4.5:1 (FX-09) */
-      --err:  #ef4444;
+      --err:  #dc2626;  /* 深红：白字/白底文字对比 ≥4.5:1 (FX-09) */
 
       /* ── 亮色主题背景 ── */
       --bg0:  #ffffff;        /* 纯白 */
@@ -454,7 +454,7 @@
 
     select.inp {
       appearance: none;
-      background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6'%3E%3Cpath d='M0 0l5 6 5-6z' fill='%2394a3b8'/%3E%3C/svg%3E");
+      background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6'%3E%3Cpath d='M0 0l5 6 5-6z' fill='%235f6b7a'/%3E%3C/svg%3E");
       background-repeat: no-repeat;
       background-position: right 8px center;
       padding-right: 24px;
@@ -1717,7 +1717,7 @@
     }
 
     .toast.error {
-      background: linear-gradient(135deg, var(--err), #f87171);
+      background: linear-gradient(135deg, #dc2626, #b91c1c); /* FX-09: 深红，白字 ≥4.5:1（亮/暗通用）*/
     }
 
     .toast.info {
@@ -2259,7 +2259,7 @@
     background:var(--bg0); color:var(--t0);
     flex-shrink:0;
     appearance:none;
-    background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='8' height='5'%3E%3Cpath d='M0 0l4 5 4-5z' fill='%2394a3b8'/%3E%3C/svg%3E");
+    background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='8' height='5'%3E%3Cpath d='M0 0l4 5 4-5z' fill='%235f6b7a'/%3E%3C/svg%3E");
     background-repeat:no-repeat;
     background-position:right 4px center;
   }
@@ -2501,6 +2501,7 @@
     }
     [data-theme="dark"] select {
       background: var(--bg2);
+      background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6'%3E%3Cpath d='M0 0l5 6 5-6z' fill='%238b949e'/%3E%3C/svg%3E"); /* FX-09: 修复简写重置导致暗色箭头丢失 */
       border-color: var(--b0);
       color: var(--t0);
     }
@@ -2605,6 +2606,12 @@
     [data-theme="dark"] .afc-rule-checkbox input:checked + .afc-checkbox-box {
       background: #4f46e5;
       border-color: #4f46e5;
+    }
+    [data-theme="dark"] .btn-err:hover {
+      background: #dc2626; /* 暗色 var(--err) #f85149 白字 3.40 */
+    }
+    [data-theme="dark"] .afc-rule-select {
+      background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='8' height='5'%3E%3Cpath d='M0 0l4 5 4-5z' fill='%238b949e'/%3E%3C/svg%3E");
     }
 
     /* ══ FLOWS ══════════════════════════════════ */
