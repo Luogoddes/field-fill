@@ -90,7 +90,8 @@ jobs:
           let section = text.slice(start, end).trim();
           // 去掉版本标题行，只保留变更列表
           section = section.replace(/^### v[\d.]+\s*\([^)]*\)\s*\n+/, '');
-          fs.writeFileSync('CURRENT_CHANGELOG.md', section);
+          // 末尾补换行：否则 cat 与后续 delimiter 行会拼在一起，导致 GITHUB_OUTPUT 解析失败
+          fs.writeFileSync('CURRENT_CHANGELOG.md', section + '\n');
           "
           if [ -f CURRENT_CHANGELOG.md ]; then
             echo "Found changelog for v$VERSION"
@@ -98,6 +99,7 @@ jobs:
             {
               echo "content<<CHANGELOG_EOF"
               cat CURRENT_CHANGELOG.md
+              echo
               echo "CHANGELOG_EOF"
             } >> "$GITHUB_OUTPUT"
           else
