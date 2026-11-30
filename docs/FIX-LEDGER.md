@@ -34,6 +34,38 @@ Ledger 提交：`a989f26`。合并后整体验证：3 个 JS `node --check` 通�
 | Fixer-D / D2 | Claude / `officeace/glm-5.3-flash[1m]` |
 | Reviewer R1–R8 | 与对应 Fixer 不同会话，Claude / Pi 交叉 |
 
+## 交付合并与收尾修复(已完成)
+
+| 步骤 | 提交 / 分支 | 结论 |
+|---|---|---|
+| 本地 main 原有未提交改动 | WIP `3ea11fc`(7 文件 +661/−215) | 已保留 |
+| Batch 1 合并分支 | `t3/ui-feature-audit` @ `28365c2` | 已合并 |
+| 冲突合并(Fixer-E) | `c0f8815`(父 `3ea11fc` + `28365c2`) | R9:合并机制合格 |
+| 收尾修复(Fixer-E2) | `f2c685f` | R10:通过 |
+| 工具链入库 | `d4bac91` | scripts/validate.cjs、tests/、CI 工作流 |
+| CI 修复 | `56428a2` | changelog 提取末尾缺换行 |
+
+### Reviewer-R9 结论:需修改(已全部处理)
+
+| 项 | 严重度 | 处理 |
+|---|---|---|
+| DEL-1 `shared/schema.js` 未入库 → 备份导入 100% 失败 | 阻断 | E2 补交,`VALID_FIELD_TYPES` 增 `checkbox`/`radio` |
+| DEL-2 check-consistency [2] 误判 Edge 商店徽章 | CI 挂红 | 改为只严格校验 Chrome MV3 徽章;商店徽章允许落后 |
+| DEL-3 autoFill 双 checkbox 分支语义不一致 | 低危 | E2 统一为 `setCheckedValue`(false 列表 + 回读) |
+| DEL-4 注入失败与填充失败共用「页面未响应」文案 | 低危 | E2 细分 `uffInjectionFailed` 标记 |
+
+Reviewer-R10(Pi / DeepSeek V4 Pro)复核:通过,无阻断项。
+
+### 交付后 CI 状态(GitHub)
+
+| 工作流 | 结果 |
+|---|---|
+| Static checks (`56428a2`) | 成功 |
+| Sync Wiki (`d4bac91`) | 成功 |
+| Release Extension (`d4bac91`) | 失败 → 已由 `56428a2` 修复,待手动触发 |
+
+Release 失败根因:`release.yml` 提取 README changelog 后写文件未补末尾换行,`cat` 与 heredoc delimiter 拼成一行,`GITHUB_OUTPUT` 报 `Matching delimiter not found`。
+
 ## 待办批次
 
 ### Batch 2
